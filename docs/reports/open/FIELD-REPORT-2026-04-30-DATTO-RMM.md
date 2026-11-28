@@ -253,7 +253,7 @@ If the ghax agent wants to reproduce these against Datto RMM:
 - The Script Type dropdown (defaults to "Batch") is the AntD `<Select>` that triggered BUG-1 most reliably.
 - The Component variable type column (also AntD `<Select>`, "Please select" → Selection / String / Date / Boolean) is where the React fiber escape was developed.
 - The captured `saveComponent` mutation document and shape are documented in:
-  `~/Documents/DevOps/kepptic/msp-automation/datto-rmm/.claude/skills/dattormm-graphql.md`
-  (skill `kepptic-dattormm-graphql`).
+  `~/Documents/DevOps/dagtech/msp-automation/datto-rmm/.claude/skills/dattormm-graphql.md`
+  (skill `dagtech-dattormm-graphql`).
 
 The two components produced this session are both in DAG Tech's Datto RMM account: `Huntress + SentinelOne Migration Status [MAC]` (id 653796) and `SentinelOne | Uninstaller [MAC]` (id 653872). They survived the friction; the policy that wires them together did not, and is the test case for whether these fixes land.

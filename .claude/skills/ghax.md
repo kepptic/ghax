@@ -96,7 +96,8 @@ this.
 | A scratch (`--user-data-dir`) Edge is the only Edge running and the user says extensions/sign-ins "vanished" | Dock-icon hijack, **not** data loss — check `ps aux | grep -i "Microsoft Edge" \| grep user-data-dir`; make sure their normal (no-flags) Edge is also running. |
 | `attach --extension` exits with `BRIDGE_AMBIGUOUS` | More than one browser (or profile) has the bridge extension loaded and nothing said which to drive. Re-run with `--browser edge\|chrome\|<label>`, or keep the daemon and `ghax bridge use <id\|browser\|label>`. Never pick one at random: ask the user which browser if it isn't obvious. |
 | Several browsers must be driven from one daemon (compare two profiles, copy between them) | `ghax attach --extension --browser all`. `ghax tabs` then lists every bound browser (`#1..N`; a silent browser appears as a `note:` row), `ghax tab '#n'` in another browser switches the active browser and clears refs, and `console`/`network` cover the active tab only (`--tab '#n'\|<id>` for another, `--all` for every tab). `ghax bridge instances` marks the active one. |
-| `attach --extension` exits with `BRIDGE_NO_CANDIDATE` | Browsers connected but none matches `--browser` by the end of the attach timeout (attach keeps waiting until then). The error lists what it saw; fix the filter, or wait for the right browser (the daemon keeps running and binds it when it connects). |
+| `attach --extension` exits with `BRIDGE_NO_CANDIDATE` | Browsers connected but none matches `--browser` by the end of the attach timeout (attach keeps waiting until then). The error lists what it saw; fix the filter, or wait for the right browser (the daemon keeps running and binds it when it connects). **If the wanted browser is running but `count windows` is 0, open a window yourself** (see "Pre-flight" below); never wait for G to do it. |
+| `BRIDGE_NOT_CONNECTED` mid-session, or `attach` reports `browser chrome` when you asked for Edge | The Edge bridge dropped (usually Edge's last window closed; the process keeps running with `--no-startup-window`) and another browser grabbed port 9223. Stop at once: run nothing against the Chrome tab. `ghax detach`, run the Pre-flight below, re-attach with `--browser edge`, check `navigator.userAgent` contains `Edg/`. |
 | A command says "no daemon here, using the one attached from <dir>" | Expected: this cwd has no daemon, exactly one is registered in `~/.ghax/daemons/`, and ghax used it. If that's the wrong one, set the printed `GHAX_STATE_FILE`. With several running, the error lists each one's `GHAX_STATE_FILE`; set one, don't guess. |
 
 So there are two lanes; pick by what the task needs.
@@ -396,6 +397,67 @@ window forward: the user keeps working in their own tabs while you drive yours.
 - Before `new-tab`, select a tab in the right browser/profile (`ghax tab '#n'`): new
   tabs land in the current tab's window. With several profiles bound (`--browser
   all`), check `ghax tabs` shows the profile you need (e.g. `DAG Tech`) on your row.
+
+### Pre-flight: a window, your own tab, then work (enforced, G 2026-11-13)
+
+Run this before every `attach --extension` and after any `BRIDGE_NOT_CONNECTED`.
+Never stop and ask G to open a window or a tab: do it yourself.
+
+```bash
+# 1. Edge must have at least one window. The bridge's service worker sleeps with
+#    zero windows, so attach waits forever (measured 2026-11-13: Edge running
+#    --no-startup-window, 0 windows -> BRIDGE_NO_CANDIDATE; Chrome took :9223).
+front=$(osascript -e 'tell application "System Events" to name of first process whose frontmost is true')
+n=$(osascript -e 'tell application "Microsoft Edge" to count windows' 2>/dev/null || echo 0)
+if [ "${n:-0}" -eq 0 ]; then
+  pgrep -qf "Microsoft Edge.app/Contents/MacOS/Microsoft Edge" || open -g -a "Microsoft Edge"   # -g = don't raise
+  osascript -e 'tell application "Microsoft Edge" to make new window' >/dev/null
+  sleep 2
+  osascript -e "tell application \"$front\" to activate"   # make new window raises Edge: hand focus back
+fi
+
+# 2. Attach with your own name and state file, Edge only.
+export GHAX_STATE_FILE=/tmp/ghax-<session>.json
+ghax attach --extension --browser edge --name <session> --timeout 60000
+ghax eval 'navigator.userAgent.includes("Edg/")'   # must print true
+
+# 3. Your own tab, in the DAG Tech profile, never someone else's.
+ghax tabs              # pick a row whose profile is "DAG Tech" (any controlledBy) to anchor the window
+ghax tab '#n'          # anchors new tabs to that row's window; does NOT claim it for work
+ghax new-tab <url>     # background tab: this is the only tab you work in
+```
+
+Rules:
+- **Work only in a tab you opened** with `new-tab` (or `new-window`). A tab whose
+  `controlledBy` is another session's name is off limits, even to read. A tab with
+  `controlledBy=none` that G has open is his: never `goto` in it.
+- **No DAG Tech window?** (profile missing from `ghax tabs`) → `ghax new-window <url>`
+  from any DAG Tech row; if there is no DAG Tech row at all, tell G which profile is
+  open instead of signing in under the wrong one.
+- **Another session's tab is in the way** (same site, same form) → still open your
+  own tab; two sessions can share a site. Only stop if both would write the same
+  record, and then message that session first.
+- **Close what you opened** (`ghax close-tab`, then `ghax detach`) when the task ends.
+- **Focus:** step 1 is the only allowed focus change, and you must hand focus straight
+  back. If G is typing (front app changes between two checks a few seconds apart),
+  wait 30 s and retry rather than raising Edge over his work.
+
+### ghax and agent-desktop together
+
+ghax sees inside web pages; `agent-desktop` (skill `kepptic-agent-desktop`) sees the
+native macOS layer around them. Use them as a pair:
+
+| Situation | Tool |
+|---|---|
+| Anything inside a web page (DOM, forms, GraphQL, cookies) | ghax |
+| Is Edge running, how many windows, which app is in front | `osascript` / `pgrep` (fastest, no grant needed) |
+| A native prompt over the browser: "Open Microsoft Teams?", file-save sheet, macOS passkey/Touch ID sheet, Keychain "allow" dialog, notification permission | agent-desktop: `find --app "Microsoft Edge" --role button` + click (needs an OK to click) |
+| Page looks blank / ghax snapshot is empty but G says it's there | agent-desktop `screenshot --app "Microsoft Edge"` to see what's really on screen (an OS dialog, a different Space, a minimised window) |
+| Need a real OS-level keystroke or drag ghax can't fake | ghax `gesture` first; agent-desktop `--headed` only as a last resort (takes focus) |
+
+Note: `agent-desktop list-windows --app "Microsoft Edge"` returned `[]` while
+`osascript … count windows` returned 2 (2026-11-13), so use osascript for the
+window count, not agent-desktop.
 
 ### Several sessions in one browser
 
