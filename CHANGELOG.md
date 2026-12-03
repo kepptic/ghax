@@ -5,8 +5,8 @@ All notable changes to ghax are tracked here.
 Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
-
-_No changes yet._
+### Changed
+- `ghax a11y` is now `ghax accessibility`; `a11y` stays as an alias. Error messages say `accessibility:` (e.g. "page changed during accessibility audit").
 
 ## [0.18.0] - 2026-12-03
 ### Added

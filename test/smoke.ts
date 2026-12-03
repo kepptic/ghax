@@ -1637,7 +1637,7 @@ c('perf returns CWV + navigation timing shape', async () => {
   assert(data.cwv && typeof data.cwv.cls === 'number', 'cwv.cls shape');
 });
 
-c('a11y reports violations (exit 1) and passes a clean page (exit 0)', async () => {
+c('accessibility reports violations (exit 1) and passes a clean page (exit 0)', async () => {
   const bad = '<!doctype html><html lang="en"><head><title>bad</title></head><body><main><h1>t</h1><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><input type="text" id="x"></main></body></html>';
   const good = '<!doctype html><html lang="en"><head><title>good</title></head><body><main><h1>t</h1><label for="x">Name</label><input type="text" id="x"></main></body></html>';
   const server = createServer((req, res) => {
@@ -1647,7 +1647,7 @@ c('a11y reports violations (exit 1) and passes a clean page (exit 0)', async () 
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   try {
     const port = (server.address() as AddressInfo).port;
-    const r1 = await run(['a11y', '--url', `http://127.0.0.1:${port}/bad`, '--json'], { allowFailure: true });
+    const r1 = await run(['accessibility', '--url', `http://127.0.0.1:${port}/bad`, '--json'], { allowFailure: true });
     assert(r1.exitCode === 1, `bad page exit ${r1.exitCode}: ${r1.stderr}`);
     const d1 = parseJson<{ violations: Array<{ id: string; nodes: unknown[] }>; counts: { violations: number } }>(r1.stdout);
     const ids = d1.violations.map((v) => v.id);
@@ -1662,7 +1662,7 @@ c('a11y reports violations (exit 1) and passes a clean page (exit 0)', async () 
   }
 });
 
-c('a11y ignores a page stub window.axe, survives <div id="axe">, audits iframes, rejects bogus tags', async () => {
+c('accessibility (and alias a11y) ignores a page stub window.axe, survives <div id="axe">, audits iframes, rejects bogus tags', async () => {
   const img = '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">';
   const page = (body: string, head = '') => `<!doctype html><html lang="en"><head><title>t</title>${head}</head><body><main><h1>t</h1>${body}</main></body></html>`;
   const pages: Record<string, string> = {
@@ -1683,22 +1683,22 @@ c('a11y ignores a page stub window.axe, survives <div id="axe">, audits iframes,
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     type D = { violations: Array<{ id: string }>; axeVersion: string; ruleCount: number };
     for (const p of ['/stub', '/divid', '/frame']) {
-      const r = await run(['a11y', '--url', `${base}${p}`, '--json'], { allowFailure: true });
+      const r = await run(['accessibility', '--url', `${base}${p}`, '--json'], { allowFailure: true });
       assert(r.exitCode === 1, `${p} exit ${r.exitCode}: ${r.stderr}`);
       const d = parseJson<D>(r.stdout);
       assert(d.violations.some((v) => v.id === 'image-alt'), `${p}: image-alt missing`);
       assert(d.axeVersion !== '0' && d.ruleCount > 0, `${p}: axeVersion/ruleCount ${d.axeVersion}/${d.ruleCount}`);
     }
-    await run(['a11y', '--url', `${base}/stub`], { allowFailure: true });
+    await run(['accessibility', '--url', `${base}/stub`], { allowFailure: true });
     const stubKept = await run(['eval', 'window.axe.version']);
     assert(stubKept.stdout.trim().replace(/"/g, '') === '0', `page stub not restored: ${stubKept.stdout}`);
     const bad = await run(['a11y', '--tags', 'bogus', '--json'], { allowFailure: true });
     assert(bad.exitCode === 2, `bogus tags exit ${bad.exitCode}`);
-    const mixed = await run(['a11y', '--url', `${base}/clean`, '--tags', 'wcag2a,bogus', '--json'], { allowFailure: true });
+    const mixed = await run(['accessibility', '--url', `${base}/clean`, '--tags', 'wcag2a,bogus', '--json'], { allowFailure: true });
     assert(mixed.exitCode === 2 && /bogus/.test(mixed.stderr + mixed.stdout), `mixed tags exit ${mixed.exitCode}: ${mixed.stderr}`);
-    const churn = await run(['a11y', '--url', `${base}/churn`, '--json'], { allowFailure: true });
-    assert(churn.exitCode === 4 && /page changed during a11y audit/.test(churn.stderr + churn.stdout), `churn exit ${churn.exitCode}: ${churn.stderr}${churn.stdout.slice(0, 200)}`);
-    const bare = await run(['a11y', '--tags'], { allowFailure: true });
+    const churn = await run(['accessibility', '--url', `${base}/churn`, '--json'], { allowFailure: true });
+    assert(churn.exitCode === 4 && /page changed during accessibility audit/.test(churn.stderr + churn.stdout), `churn exit ${churn.exitCode}: ${churn.stderr}${churn.stdout.slice(0, 200)}`);
+    const bare = await run(['accessibility', '--tags'], { allowFailure: true });
     assert(bare.exitCode === 2, `bare --tags exit ${bare.exitCode}`);
   } finally {
     server.closeAllConnections?.();

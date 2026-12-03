@@ -140,7 +140,7 @@ ghax click @e3
 ghax fill @e5 "hello"
 ghax screenshot --path /tmp/shot.png
 ghax perf
-ghax a11y --tags wcag2a,wcag2aa   # axe-core audit, exit 1 on serious/critical
+ghax accessibility --tags wcag2a,wcag2aa   # axe-core audit (alias: a11y), exit 1 on serious/critical
 ghax detach
 ```
 
@@ -304,7 +304,7 @@ One tab, one agent. `ghax tabs --json` has `controlledBy` (`{port, pid, name, cw
 - Console and network capture from attach onward. Rolling 5k-entry buffers, `--errors` and `--pattern` filters, request and response headers, HAR 1.2 export, stack-frame parsing, dedup grouping.
 - `ghax attach --capture-bodies[=<url-glob>]` records response bodies (`responseBody`) *and* POST/PUT/PATCH request bodies (`requestBody`) — e.g. a captured GraphQL mutation's variables, not just its reply. Same 32KB cap + `[truncated N bytes]` marker, same glob + JSON/text content-type filter on both sides. `ghax network --har <path>` includes captured request bodies as HAR `postData`.
 - Source-map resolution: `console --source-maps` maps `main.abc123.js:1:48291` back to `src/AuthForm.tsx:42:12`.
-- Accessibility audit (`ghax a11y [--tags ...] [--url u]`): runs the vendored axe-core v4.14.1 in the active page; slim violations/incomplete lists, exit 1 only for serious/critical violations. Default tags `wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa`; audits same-origin iframes; CDP attach only (not supported over the bridge, which cannot inject per-frame). Powered by [axe-core](https://github.com/dequelabs/axe-core) (MPL-2.0), vendored unmodified under `vendor/axe-core/`.
+- Accessibility audit (`ghax accessibility [--tags ...] [--url u]`, alias `ghax a11y`): runs the vendored axe-core v4.14.1 in the active page; slim violations/incomplete lists, exit 1 only for serious/critical violations. Default tags `wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa`; audits same-origin iframes; CDP attach only (not supported over the bridge, which cannot inject per-frame). Powered by [axe-core](https://github.com/dequelabs/axe-core) (MPL-2.0), vendored unmodified under `vendor/axe-core/`.
 - Core Web Vitals (`ghax perf`): LCP with the element that triggered it, FCP, CLS, TTFB, full nav timing. Buffered observers catch entries that fired before the call.
 - Live SSE tail: `console --follow`, `network --follow`, `ext sw <id> logs --follow`.
 - `ghax cookies` scopes to the **active tab's URL by default** (Playwright's own domain/path/secure applicability match — handles subdomains, localhost, and IP+port correctly) and **redacts values** (`value: "<redacted, N chars>"`) unless you pass `--values`. `--all` opts into the whole-profile dump (every domain the browser profile has ever set a cookie for — the old, unscoped default); `--domain <d>` filters that dump by domain substring/suffix; `--url <u>` scopes applicability to an explicit URL instead of the current tab. `ghax cookies --has <name>` exits `0`/`1` — the scripting primitive for "did login land?" instead of inferring auth state from a redirect. `ghax cookies delete <name> [--domain d] [--url u] [--path p]` removes exactly one cookie (same scope rules; works on CDP and the bridge) and prints what it deleted, never the value. If the name matches more than one domain/path it refuses and lists them: that is how you expire an access token instantly instead of waiting out its lifetime.

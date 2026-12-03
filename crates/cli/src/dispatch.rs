@@ -334,12 +334,13 @@ fn dispatch_inner(cfg: &Config, verb: &str, rest: &[String]) -> Result<i32> {
         }
 
         // Exit 1 (EXIT_ASSERT; 2 means not attached) when the daemon reports a serious/critical violation.
-        "a11y" => {
+        // `a11y` is an alias.
+        "accessibility" | "a11y" => {
             let parsed = args::parse(rest);
             let port = state::require_daemon(cfg)?;
             let data = rpc::call(
                 port,
-                "a11y",
+                "accessibility",
                 parsed.positional_value(),
                 parsed.opts_without_json(),
             )?;

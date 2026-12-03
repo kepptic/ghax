@@ -4729,7 +4729,7 @@ register('profile', async (ctx, _args, opts) => {
   return { reportPath, ...report };
 });
 
-// ─── a11y — axe-core accessibility audit ───────────────────────
+// ─── accessibility (alias a11y) — axe-core audit ───────────────────────
 //
 // Injects the vendored, unmodified axe-core (vendor/axe-core/axe.min.js,
 // pinned v4.14.1) into the active page and runs it. The ~0.65 MB source is
@@ -4750,7 +4750,7 @@ function axeSource(): string {
     const p = path.join(here, rel);
     if (fs.existsSync(p)) return fs.readFileSync(p, 'utf8');
   }
-  throw new DaemonError('a11y: axe-core source not found (vendor/axe-core/axe.min.js). Rebuild with npm run build.', 4);
+  throw new DaemonError('accessibility: axe-core source not found (vendor/axe-core/axe.min.js). Rebuild with npm run build.', 4);
 }
 
 interface A11yNode { target: unknown; html?: string; failureSummary?: string }
@@ -4814,14 +4814,14 @@ async function restoreAxe(frame: A11yFrame, nonce: string): Promise<void> {
   }, nonce);
 }
 
-register('a11y', async (ctx, _args, opts) => {
+async function accessibilityAudit(ctx: Ctx, opts: Record<string, unknown>): Promise<unknown> {
   if (opts.tags !== undefined && (typeof opts.tags !== 'string' || !opts.tags.trim())) {
-    throw new DaemonError('a11y: --tags needs a comma-separated value, e.g. --tags wcag2a,wcag2aa', 2);
+    throw new DaemonError('accessibility: --tags needs a comma-separated value, e.g. --tags wcag2a,wcag2aa', 2);
   }
   const tags = typeof opts.tags === 'string'
     ? opts.tags.split(',').map((t) => t.trim()).filter(Boolean)
     : A11Y_DEFAULT_TAGS;
-  if (!tags.length) throw new DaemonError('a11y: --tags needs a comma-separated value, e.g. --tags wcag2a,wcag2aa', 2);
+  if (!tags.length) throw new DaemonError('accessibility: --tags needs a comma-separated value, e.g. --tags wcag2a,wcag2aa', 2);
   const page = await activePage(ctx);
   if (typeof opts.url === 'string' && opts.url) {
     await page.goto(opts.url, { waitUntil: 'load' });
@@ -4839,7 +4839,7 @@ register('a11y', async (ctx, _args, opts) => {
   page.on('framenavigated', onChange);
   page.on('frameattached', onChange);
   page.on('framedetached', onChange);
-  const changedError = () => new DaemonError(`a11y: page changed during a11y audit (navigation in ${changedIn}), re-run`, 4);
+  const changedError = () => new DaemonError(`accessibility: page changed during accessibility audit (navigation in ${changedIn}), re-run`, 4);
   try {
     for (const f of page.frames()) {
       if (f.isDetached()) { skippedFrames.push({ url: f.url(), reason: 'detached' }); continue; }
@@ -4853,7 +4853,7 @@ register('a11y', async (ctx, _args, opts) => {
     }
     const top = page.mainFrame();
     if (changedIn !== null) throw changedError();
-    if (!injected.includes(top)) throw new DaemonError('a11y: could not inject axe-core into the top frame', 4);
+    if (!injected.includes(top)) throw new DaemonError('accessibility: could not inject axe-core into the top frame', 4);
     let raw: { stale?: boolean; unknownTags?: string[]; ruleCount: number; axeVersion: string; url?: string; violations?: A11yRule[]; incomplete?: A11yRule[] };
     try {
       raw = await top.evaluate(async ([runTags, n]: [string[], string]) => {
@@ -4872,7 +4872,7 @@ register('a11y', async (ctx, _args, opts) => {
       throw e;
     }
     if (raw.unknownTags?.length) {
-      throw new DaemonError(`a11y: unknown --tags ${raw.unknownTags.join(',')} (try wcag2a, wcag2aa, wcag21aa, wcag22aa, best-practice)`, 2);
+      throw new DaemonError(`accessibility: unknown --tags ${raw.unknownTags.join(',')} (try wcag2a, wcag2aa, wcag21aa, wcag22aa, best-practice)`, 2);
     }
     if (raw.stale || changedIn !== null) {
       if (changedIn === null) changedIn = page.url();
@@ -4899,7 +4899,11 @@ register('a11y', async (ctx, _args, opts) => {
       try { await restoreAxe(f, nonce); } catch { /* frame detached or navigated away */ }
     }
   }
-});
+}
+
+// `a11y` stays registered so an older CLI keeps working against this daemon.
+register('accessibility', (ctx, _args, opts) => accessibilityAudit(ctx, opts));
+register('a11y', (ctx, _args, opts) => accessibilityAudit(ctx, opts));
 
 // ─── perf — Core Web Vitals + navigation timing ────────────────
 //
