@@ -4839,7 +4839,7 @@ register('a11y', async (ctx, _args, opts) => {
   page.on('framenavigated', onChange);
   page.on('frameattached', onChange);
   page.on('framedetached', onChange);
-  const changedError = () => new DaemonError(`a11y: page changed during a11y audit (navigation in ${changedIn}) — re-run`, 4);
+  const changedError = () => new DaemonError(`a11y: page changed during a11y audit (navigation in ${changedIn}), re-run`, 4);
   try {
     for (const f of page.frames()) {
       if (f.isDetached()) { skippedFrames.push({ url: f.url(), reason: 'detached' }); continue; }
