@@ -20,3 +20,8 @@ interface GhaxBuildInfo {
 }
 
 declare const __GHAX_BUILD__: GhaxBuildInfo | undefined;
+
+// axe-core source text, inlined by scripts/build-daemon.mjs via `define`.
+// Undefined when the daemon source runs unbundled (tsx); `a11y` falls back
+// to reading vendor/axe-core/axe.min.js.
+declare const __GHAX_AXE_SOURCE__: string | undefined;
