@@ -6,6 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+_No changes yet._
+
+## [0.20.3] - 2026-12-03
 ### Fixed
 
 - The bridge now uses ports 9223-9262 (was 9223-9232). Scratch browsers from older ghax versions can sit on the old ten ports and stay open; daemons now find a free port above them, and the extension dials the whole range, so the real browser stays reachable. Reload the extension after updating. `--launch` auto-pick skips the whole new range.
@@ -2002,7 +2005,8 @@ triples (macOS x64/ARM, Linux x64/ARM, Windows x64).
 - `--json` flag on every command for machine-readable output.
 - `bun build --compile` single-binary CLI + Node ESM daemon bundle.
 
-[Unreleased]: https://github.com/kepptic/ghax/compare/v0.20.2...HEAD
+[Unreleased]: https://github.com/kepptic/ghax/compare/v0.20.3...HEAD
+[0.20.3]: https://github.com/kepptic/ghax/compare/v0.20.2...v0.20.3
 [0.20.2]: https://github.com/kepptic/ghax/compare/v0.20.1...v0.20.2
 [0.20.1]: https://github.com/kepptic/ghax/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/kepptic/ghax/compare/v0.19.0...v0.20.0
