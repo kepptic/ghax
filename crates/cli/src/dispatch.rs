@@ -298,7 +298,8 @@ fn dispatch_inner(cfg: &Config, verb: &str, rest: &[String]) -> Result<i32> {
         "expect" => return crate::expect::cmd_expect(cfg, rest),
         "find-el" => return crate::find_el::cmd_find_el(cfg, rest),
         "gif" => return small::cmd_gif(cfg, rest),
-        "qa" => return qa::cmd_qa(cfg, &args::parse(rest)),
+        // `--accessibility` is a switch: it must not swallow a positional URL.
+        "qa" => return qa::cmd_qa(cfg, &parse_switches(rest, &["accessibility"])),
         "canary" => return canary::cmd_canary(cfg, &args::parse(rest)),
         "review" => return review::cmd_review(&args::parse(rest)),
         "ship" => return ship::cmd_ship(&args::parse(rest)),

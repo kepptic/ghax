@@ -2474,6 +2474,38 @@ c('qa --crawl discovers and visits URLs under a root', async () => {
   fs.unlinkSync(outPath);
 });
 
+c('qa --accessibility adds a per-page summary and exits 1 on serious violations', async () => {
+  const page = (body: string) => `<!doctype html><html lang="en"><head><title>t</title></head><body><main><h1>t</h1>${body}</main></body></html>`;
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(req.url === '/bad' ? page('<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">') : page(''));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const outPath = `/tmp/ghax-qa-a11y-${Date.now()}.json`;
+  try {
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    type R = { pages: Array<{ url: string; accessibility?: { violations: Record<string, number>; topRules: string[]; failed: boolean } }> };
+    const r = await run(['qa', '--accessibility', `${base}/bad`, `${base}/good`, '--out', outPath, '--no-screenshots'], { allowFailure: true });
+    assert(r.exitCode === 1, `qa --accessibility exit ${r.exitCode}: ${r.stderr.slice(-300)}`);
+    const rep = JSON.parse(fs.readFileSync(outPath, 'utf-8')) as R;
+    const [bad, good] = rep.pages;
+    assert(bad.accessibility?.failed === true && bad.accessibility.topRules.includes('image-alt'), `bad page: ${JSON.stringify(bad.accessibility)}`);
+    assert(bad.accessibility.violations.critical >= 1, `bad page critical count: ${JSON.stringify(bad.accessibility.violations)}`);
+    assert(good.accessibility?.failed === false && good.accessibility.topRules.length === 0, `good page: ${JSON.stringify(good.accessibility)}`);
+    const ok = await run(['qa', '--accessibility', '--tags', 'wcag2a', '--url', `${base}/good`, '--out', outPath, '--no-screenshots']);
+    assert(ok.exitCode === 0, `clean qa exit ${ok.exitCode}`);
+    const plain = await run(['qa', '--url', `${base}/bad`, '--out', outPath, '--no-screenshots']);
+    const pr = JSON.parse(fs.readFileSync(outPath, 'utf-8')) as R;
+    assert(plain.exitCode === 0 && pr.pages[0].accessibility === undefined, 'qa without the flag must not audit');
+    const badTags = await run(['qa', '--accessibility', '--tags', 'bogus', '--url', `${base}/good`, '--out', outPath, '--no-screenshots'], { allowFailure: true });
+    assert(badTags.exitCode === 1 && /bogus/.test(badTags.stderr), `bad tags exit ${badTags.exitCode}: ${badTags.stderr.slice(-200)}`);
+  } finally {
+    if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 c('canary runs 1+ cycles with short interval/max', async () => {
   const outPath = `/tmp/ghax-canary-smoke-${Date.now()}.json`;
   // interval=1 max=2 → at least one cycle, at most two.

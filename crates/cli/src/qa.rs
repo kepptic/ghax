@@ -7,7 +7,9 @@
 //!   4. Optionally screenshots the page.
 //!   5. Pulls the console + network buffers, filtering to entries since
 //!      page-load started.
-//!   6. Aggregates into a `QaReport` JSON that matches the TS shape
+//!   6. With `--accessibility [--tags ...]`, runs the `accessibility` RPC
+//!      (axe-core) on the loaded page and keeps a per-impact summary.
+//!   7. Aggregates into a `QaReport` JSON that matches the TS shape
 //!      byte-for-byte (so downstream tools that parse the report don't break).
 //!
 //! URL sources (in order, same as TS):
@@ -17,7 +19,7 @@
 //!   4. `--crawl <root>`   (sitemap.xml if present, else BFS link crawl)
 
 use crate::args::Parsed;
-use crate::dispatch::{EXIT_CDP_ERROR, EXIT_OK, EXIT_USAGE};
+use crate::dispatch::{EXIT_ASSERT, EXIT_CDP_ERROR, EXIT_OK, EXIT_USAGE};
 use crate::rpc;
 use crate::state::{self, Config};
 use anyhow::Result;
@@ -45,6 +47,58 @@ struct QaPageReport {
     ref_count: u64,
     console_errors: Vec<ConsoleErrorEntry>,
     failed_requests: Vec<FailedRequestEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accessibility: Option<QaAccessibility>,
+}
+
+/// Per-page summary of an `accessibility` audit (only with `--accessibility`).
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct QaAccessibility {
+    /// Violated rules per impact: critical, serious, moderate, minor, unknown.
+    violations: serde_json::Map<String, Value>,
+    /// Up to 5 violated rule ids, most severe first.
+    top_rules: Vec<String>,
+    incomplete: u64,
+    /// True when a serious or critical rule was violated.
+    failed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+const IMPACTS: [&str; 5] = ["critical", "serious", "moderate", "minor", "unknown"];
+
+fn summarize_accessibility(data: &Value) -> QaAccessibility {
+    let mut counts = [0u64; 5];
+    let mut rules: Vec<(usize, String)> = Vec::new();
+    for v in data
+        .get("violations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let impact = v.get("impact").and_then(Value::as_str).unwrap_or("unknown");
+        let rank = IMPACTS.iter().position(|i| *i == impact).unwrap_or(4);
+        counts[rank] += 1;
+        if let Some(id) = v.get("id").and_then(Value::as_str) {
+            rules.push((rank, id.to_string()));
+        }
+    }
+    rules.sort_by_key(|(rank, _)| *rank);
+    QaAccessibility {
+        violations: IMPACTS
+            .iter()
+            .zip(counts)
+            .map(|(k, n)| ((*k).to_string(), Value::from(n)))
+            .collect(),
+        top_rules: rules.into_iter().take(5).map(|(_, id)| id).collect(),
+        incomplete: data
+            .pointer("/counts/incomplete")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        failed: data.get("failed").and_then(Value::as_bool).unwrap_or(false),
+        error: None,
+    }
 }
 
 #[derive(Serialize)]
@@ -368,6 +422,17 @@ pub fn cmd_qa(cfg: &Config, parsed: &Parsed) -> Result<i32> {
         .and_then(|v| v.as_str())
         .map(str::to_string);
 
+    let accessibility = matches!(parsed.flags.get("accessibility"), Some(Value::Bool(true)));
+    let a11y_tags = parsed.flags.get("tags").cloned();
+    if a11y_tags.is_some() && !accessibility {
+        eprintln!("qa: --tags only applies with --accessibility");
+        return Ok(EXIT_USAGE);
+    }
+    let a11y_opts = match &a11y_tags {
+        Some(t) => json!({ "tags": t }),
+        None => json!({}),
+    };
+
     if let Some(ref dir) = shots_dir {
         std::fs::create_dir_all(dir).ok();
     }
@@ -406,6 +471,7 @@ pub fn cmd_qa(cfg: &Config, parsed: &Parsed) -> Result<i32> {
                         url: None,
                     }],
                     failed_requests: vec![],
+                    accessibility: None,
                 }
             }
             Ok(nav) => {
@@ -464,6 +530,28 @@ pub fn cmd_qa(cfg: &Config, parsed: &Parsed) -> Result<i32> {
                     screenshot_path = Some(path);
                 }
 
+                // ── Accessibility (opt-in) ──
+                let a11y = if accessibility {
+                    match rpc::call(port, "accessibility", json!([]), a11y_opts.clone()) {
+                        Ok(data) => Some(summarize_accessibility(&data)),
+                        Err(e) => {
+                            // A usage error (bad --tags) is the same on every page: stop.
+                            if let Some(re) = e.downcast_ref::<rpc::RpcError>()
+                                && re.exit_code == Some(2)
+                            {
+                                eprintln!("qa: {re}");
+                                return Ok(EXIT_USAGE);
+                            }
+                            Some(QaAccessibility {
+                                error: Some(e.to_string()),
+                                ..Default::default()
+                            })
+                        }
+                    }
+                } else {
+                    None
+                };
+
                 let console_errors = console_errors_since(port, page_start, 200);
                 let failed_requests = failed_requests_since(port, page_start, 500);
 
@@ -477,7 +565,15 @@ pub fn cmd_qa(cfg: &Config, parsed: &Parsed) -> Result<i32> {
                 } else {
                     format!(", {} failed requests", failed_requests.len())
                 };
-                eprintln!("  ✓ {ref_count} refs{err_tag}{net_tag}");
+                let a11y_tag = match &a11y {
+                    Some(a) if a.error.is_some() => ", accessibility audit failed".to_string(),
+                    Some(a) => format!(
+                        ", accessibility: {} critical, {} serious",
+                        a.violations["critical"], a.violations["serious"]
+                    ),
+                    None => String::new(),
+                };
+                eprintln!("  ✓ {ref_count} refs{err_tag}{net_tag}{a11y_tag}");
 
                 QaPageReport {
                     url: url.clone(),
@@ -488,6 +584,7 @@ pub fn cmd_qa(cfg: &Config, parsed: &Parsed) -> Result<i32> {
                     ref_count,
                     console_errors,
                     failed_requests,
+                    accessibility: a11y,
                 }
             }
         };
@@ -579,9 +676,30 @@ pub fn cmd_qa(cfg: &Config, parsed: &Parsed) -> Result<i32> {
         }
     }
 
-    Ok(if report.urls_ok == report.urls_attempted {
-        EXIT_OK
-    } else {
+    let a11y_failed = report
+        .pages
+        .iter()
+        .filter_map(|p| p.accessibility.as_ref())
+        .filter(|a| a.failed)
+        .count();
+    let a11y_errored = report
+        .pages
+        .iter()
+        .filter_map(|p| p.accessibility.as_ref())
+        .any(|a| a.error.is_some());
+    if a11y_failed > 0 {
+        eprintln!("  {a11y_failed} pages with serious/critical accessibility violations");
+    }
+    if a11y_errored {
+        eprintln!("  accessibility audit errored on some pages (see report)");
+    }
+
+    // Navigation or audit errors win (4); then accessibility failures (1).
+    Ok(if report.urls_ok != report.urls_attempted || a11y_errored {
         EXIT_CDP_ERROR
+    } else if a11y_failed > 0 {
+        EXIT_ASSERT
+    } else {
+        EXIT_OK
     })
 }

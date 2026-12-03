@@ -302,6 +302,7 @@ Orchestrated:
      [--crawl <root> [--depth N] [--limit N]]
      [--out report.json] [--screenshots <dir>] [--no-screenshots]
      [--annotate] [--gif <out.gif>]
+     [--accessibility [--tags a,b]]    # per-page axe-core summary; exit 1 on serious/critical
   profile [--duration sec] [--heap] [--extension <ext-id>]
   accessibility [--tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa] [--url <u>] [--json]  # axe-core audit, CDP only (not over the bridge); exit 1 on serious/critical; alias: a11y
   perf [--wait <ms>]                  # Core Web Vitals + nav timing

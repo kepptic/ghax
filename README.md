@@ -351,7 +351,7 @@ as `STALE_REF`: re-snapshot and use a fresh ref.
 
 ### Orchestrated verbs
 
-- `ghax qa --url <u> [--crawl <root>]` walks URLs and produces a JSON report with screenshots, console errors, and failed requests.
+- `ghax qa --url <u> [--crawl <root>]` walks URLs and produces a JSON report with screenshots, console errors, and failed requests. Add `--accessibility [--tags ...]` to run the axe-core audit on every page: each page gets `accessibility: {violations: {critical, serious, moderate, minor, unknown}, topRules, incomplete, failed}`, and qa exits 1 when any page has a serious or critical violation.
 - `ghax canary <url> --interval 60` tails a deployed URL for regressions.
 - `ghax perf` and `ghax profile` for page-level and extension performance.
 - `ghax diff-state <before.json> <after.json>` for comparing captured state snapshots.

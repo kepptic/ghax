@@ -5,6 +5,8 @@ All notable changes to ghax are tracked here.
 Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Added
+- `ghax qa --accessibility [--tags ...]` runs the accessibility audit on every crawled page. Each page in the report gets `accessibility: {violations: {critical, serious, moderate, minor, unknown}, topRules, incomplete, failed}`. With the flag set, qa exits 1 when any page has a serious or critical violation (navigation or audit errors still exit 4); a bad `--tags` value stops the run with a usage error.
 ### Changed
 - `ghax a11y` is now `ghax accessibility`; `a11y` stays as an alias. Error messages say `accessibility:` (e.g. "page changed during accessibility audit").
 
