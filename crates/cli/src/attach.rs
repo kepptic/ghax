@@ -1932,7 +1932,8 @@ fn selection_failure(body: &serde_json::Value) -> Option<String> {
                 _ => text(i, "label"),
             };
             let pick = match i.get("suggest").and_then(|v| v.as_str()) {
-                Some(s) if state == "ambiguous" && !s.is_empty() => format!("  → {s}"),
+                Some(s) if state == "ambiguous" && !s.is_empty() => format!("  → --browser {s}"),
+                _ if state == "ambiguous" => "  → no unique selector".to_string(),
                 _ => String::new(),
             };
             format!(
@@ -1948,10 +1949,19 @@ fn selection_failure(body: &serde_json::Value) -> Option<String> {
     } else {
         rows.join("\n")
     };
+    // A pending profile lookup is a retry, not a missing browser: the daemon's
+    // own message says which peer, and the "waited" tail below would mislead.
+    if let Some(m) = sel
+        .get("message")
+        .and_then(|v| v.as_str())
+        .filter(|m| state != "ambiguous" && m.contains("profile lookup pending"))
+    {
+        return Some(m.to_string());
+    }
     Some(if state == "ambiguous" {
         let head = match filter {
             Some(f) => format!(
-                "BRIDGE_AMBIGUOUS: {} browsers match --browser {f}; pick one with the brand:name form shown:",
+                "BRIDGE_AMBIGUOUS: {} browsers match --browser {f}; pick one with the --browser form shown (rows marked no unique selector need a popup label set in one browser):",
                 rows.len()
             ),
             None => format!(

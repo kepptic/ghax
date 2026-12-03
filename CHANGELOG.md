@@ -7,7 +7,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
-- `ghax attach --extension --browser <X>` and `ghax bridge use <X>` match a connected browser by its Chrome/Edge profile name (as listed by `ghax bridge profiles`), case-insensitive and exact. A popup label still wins when set. When several browsers share a name the attach is refused as before, and the error now lists the `brand:name` forms (`edge:KEPPTIC`, `chrome:Kepptic`) that pick one; those forms are accepted by both commands.
+- `ghax attach --extension --browser <X>` and `ghax bridge use <X>` match a connected browser by its Chrome/Edge profile name (as listed by `ghax bridge profiles`), case-insensitive and exact. A popup label is an additional alias: a browser matches by its label or by its profile name. `brand:name` checks the browser's real brand first (a Chrome profile labelled `edge:Ops` is never matched by `edge:Ops`). Names match in full, not truncated. When several browsers match, the attach is refused as before and the error lists a `--browser` form that picks each one, or says `no unique selector: set a popup label in one browser`; every listed form is checked to resolve to that browser alone. While a browser's profile lookup is still running and it could be the one named, selection waits (bounded) and then refuses with `profile lookup pending ... retry`. `bridge use` with an unknown name fails with `BRIDGE_NO_CANDIDATE`.
 
 ## [0.19.0] - 2026-12-03
 ### Added

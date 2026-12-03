@@ -170,6 +170,8 @@ function settleMsFromEnv(): number {
   return Number.isFinite(raw) && raw >= 0 ? raw : 1500;
 }
 const SETTLE_MS = settleMsFromEnv();
+/** Extra wait for a pending profile lookup before a --browser selection refuses. */
+const LOOKUP_WAIT_MS = 5_000;
 
 /**
  * How many consecutive ports one browser's extension will look for daemons on,
@@ -399,6 +401,7 @@ export class Bridge extends EventEmitter {
   private bindFilter: string | null = null;
   private readonly settleMs: number;
   private settleTimer: NodeJS.Timeout | null = null;
+  private lookupDeadline: number | null = null;
   private _selection: BridgeSelection = { state: 'idle' };
   /** Timestamps of bind-ownership changes, for the livelock detector. */
   private bindEvents: number[] = [];
@@ -631,6 +634,18 @@ export class Bridge extends EventEmitter {
       this._selection = { ...this._selection, state: 'bound' };
       return;
     }
+    // A connected browser whose profile lookup is still running might be the
+    // one named: wait for it (bounded) rather than decide on who resolved first.
+    // After the bound, decide() refuses with "profile lookup pending".
+    if (this.registry.pendingFor(this.bindFilter).length > 0) {
+      this.lookupDeadline ??= Date.now() + LOOKUP_WAIT_MS;
+      if (Date.now() < this.lookupDeadline) {
+        this.settleTimer = setTimeout(() => this.closeSettle(), 25);
+        this.settleTimer.unref?.();
+        return;
+      }
+    }
+    this.lookupDeadline = null;
     // A settle close is a selection, not ownership flapping: counting it would
     // trip the livelock warning on any machine with three browsers.
     for (const winner of this.decideSelection()) {
@@ -1364,13 +1379,25 @@ export class Bridge extends EventEmitter {
    */
   private matchOne(selector: string): Peer {
     const matches = this.registry.match(selector);
+    const want = selector.trim().toLowerCase();
+    const byId = this.registry.all().some((p) => p.instanceId.toLowerCase().startsWith(want) || this.registry.aliasOf(p.instanceId) === want);
+    const pending = byId ? [] : this.registry.pendingFor(selector);
+    if (pending.length > 0) {
+      throw Object.assign(
+        new Error(`BRIDGE_NO_CANDIDATE: profile lookup pending for ${pending.map((p) => this.registry.describePeer(p)).join(', ')}, retry`),
+        { code: 'BRIDGE_NO_CANDIDATE' },
+      );
+    }
     if (matches.length === 0) {
       const known = this.instances().map((i) => `${i.browser}·${i.instanceId.slice(0, 6)}`).join(', ') || 'none';
-      throw new Error(`bridge: no instance matching '${selector}'. Known instances: ${known}`);
+      throw Object.assign(
+        new Error(`BRIDGE_NO_CANDIDATE: no connected browser matches '${selector}' (seen: ${known})`),
+        { code: 'BRIDGE_NO_CANDIDATE' },
+      );
     }
     if (matches.length > 1) {
       const rows = matches
-        .map((p) => `  ${p.browser} · ${p.profile || p.label || '-'} · ${p.instanceId} · :${this.port}  → ${this.registry.suggestFor(p)}`)
+        .map((p) => `  ${p.browser} · ${p.profile || p.label || '-'} · ${p.instanceId} · :${this.port}  → ${this.registry.suggestFor(p) ?? 'no unique selector: set a popup label in one browser'}`)
         .join('\n');
       throw new Error(
         `bridge: '${selector}' matches ${matches.length} instances; use an instanceId (or a unique prefix) or the brand:name form shown:\n${rows}`,

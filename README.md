@@ -220,7 +220,7 @@ ghax: BRIDGE_AMBIGUOUS: 2 browsers connected and no --browser picks one:
   chrome · - · 9c8d7e10-... · :9223
 ```
 
-`--browser` and `bridge use` also match the browser's own profile name (the names `ghax bridge profiles` prints, e.g. `--browser "DAG Tech"`), case-insensitive and exact. A popup label, when set, replaces the profile name. When two browsers share a name (Edge `KEPPTIC`, Chrome `Kepptic`), nothing binds and the error lists the exact forms to use: `--browser edge:KEPPTIC` or `--browser chrome:Kepptic`.
+`--browser` and `bridge use` also match the browser's own profile name (the names `ghax bridge profiles` prints, e.g. `--browser "DAG Tech"`), case-insensitive and exact. A popup label is an additional alias: a browser matches by its label or its profile name. When two browsers share a name (Edge `KEPPTIC`, Chrome `Kepptic`), nothing binds and the error lists a form that picks each one: `--browser edge:KEPPTIC` or `--browser chrome:Kepptic`. If no form is unique (two Edge profiles `Ops` and `OPS`), it says `no unique selector: set a popup label in one browser`.
 
 Re-run with `--browser edge` (or a label or profile name), or keep the daemon and pick with `ghax bridge use <id|browser|profile|brand:profile>`.
 
