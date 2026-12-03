@@ -46,7 +46,8 @@ import * as crypto from 'crypto';
 import { CdpStats, type CdpStatsSnapshot } from './cdp-stats';
 import { actionability, type ActionabilityKind, type ActionabilityResult } from './actionability';
 import { RefRegistry, type RefAllocator } from './ref-registry';
-import { BIND_ALL, PeerRegistry, type Peer, type PeerRole, type BridgeSelection, type BridgeInstance } from './bridge-peers';
+import { BIND_ALL, PeerRegistry, type Peer, type PeerRole, type BridgeSelection, type BridgeInstance, type ProfileLookup } from './bridge-peers';
+import type { InstalledProfile } from './browser-profiles';
 export { BIND_ALL } from './bridge-peers';
 export type { Peer, PeerRole, BridgeSelectionState, BridgeCandidate, BridgeSelection, BridgeInstance } from './bridge-peers';
 
@@ -205,6 +206,10 @@ export interface BridgeOptions {
   pairCode?: string | null;
   /** First-bind settle window. Defaults to GHAX_BRIDGE_SETTLE_MS or 1500ms; 0 = first hello binds. */
   settleMs?: number;
+  /** Browser profile name lookup (tests). Default reads the browser's profile data. */
+  profileLookup?: ProfileLookup;
+  /** Installed bridge profiles (tests). Default: installedBridgeProfiles(). */
+  installedProfiles?: () => InstalledProfile[];
 }
 /** Commands queued while DEGRADED before we stop pretending and fail fast. */
 const QUEUE_CAP = 32;
@@ -386,7 +391,7 @@ export class Bridge extends EventEmitter {
     { ws: WebSocket; instanceId: string | null; resolve: (v: ControlAck) => void; reject: (e: Error) => void }
   >();
   // ─── Instance registry (plan §2.4) — see bridge-peers.ts ─────
-  private readonly registry = new PeerRegistry((m) => this.log(m));
+  private readonly registry: PeerRegistry;
   /** Every bound peer's session, by instanceId. */
   private readonly bound = new Map<string, PeerSession>();
   /** The peer whose tab is the daemon's active page; getters read it. */
@@ -445,6 +450,7 @@ export class Bridge extends EventEmitter {
   ) {
     super();
     this.log = log;
+    this.registry = new PeerRegistry((m) => this.log(m), opts.profileLookup, opts.installedProfiles);
     this.graceMs = opts.graceMs ?? GRACE_MS;
     this.livenessMs = opts.livenessMs ?? LIVENESS_MS;
     this.settleMs = opts.settleMs ?? SETTLE_MS;
@@ -1378,13 +1384,26 @@ export class Bridge extends EventEmitter {
    * refusal that lists every candidate so the caller can name one precisely.
    */
   private matchOne(selector: string): Peer {
-    const matches = this.registry.match(selector);
+    let matches = this.registry.match(selector);
     const want = selector.trim().toLowerCase();
     const byId = this.registry.all().some((p) => p.instanceId.toLowerCase().startsWith(want) || this.registry.aliasOf(p.instanceId) === want);
+    // A profile name resolves against the INSTALLED profiles first, same rule
+    // as --browser: several → refuse, one → only that browser+profile.
+    const installed = byId ? [] : this.registry.installedFor(selector);
+    if (installed.length > 1) {
+      throw Object.assign(new Error(this.registry.installedAmbiguity(selector, installed)), { code: 'BRIDGE_AMBIGUOUS' });
+    }
+    if (installed.length === 1) matches = this.registry.all().filter((p) => PeerRegistry.isProfilePeer(p, installed[0]));
     const pending = byId ? [] : this.registry.pendingFor(selector);
     if (pending.length > 0) {
       throw Object.assign(
         new Error(`BRIDGE_NO_CANDIDATE: profile lookup pending for ${pending.map((p) => this.registry.describePeer(p)).join(', ')}, retry`),
+        { code: 'BRIDGE_NO_CANDIDATE' },
+      );
+    }
+    if (matches.length === 0 && installed.length === 1) {
+      throw Object.assign(
+        new Error(`BRIDGE_NO_CANDIDATE: installed profile ${PeerRegistry.describeInstalled(installed[0])} matches '${selector}' but has not connected`),
         { code: 'BRIDGE_NO_CANDIDATE' },
       );
     }

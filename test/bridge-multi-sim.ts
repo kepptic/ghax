@@ -114,6 +114,8 @@ class FakeExtension {
   profile: string | null = null;
   /** `hello.sessionNonce`; null = an extension predating it. */
   sessionNonce: string | null = null;
+  /** `hello.extensionId`; null = omitted (no profile lookup runs). */
+  extensionId: string | null = null;
 
   async connect(port: number, instanceId = 'inst-browser'): Promise<FakeConnection> {
     const conn = new FakeConnection(this, port, instanceId);
@@ -244,6 +246,7 @@ class FakeConnection {
       label: this.ext.profile ?? '',
       ...(this.ext.profile !== null ? { profile: this.ext.profile, brandVersion: '150' } : {}),
       ...(this.ext.sessionNonce !== null ? { sessionNonce: this.ext.sessionNonce } : {}),
+      ...(this.ext.extensionId !== null ? { extensionId: this.ext.extensionId } : {}),
       controlledTabId: this.controlledTabId,
     });
     // Mirrors the legacy fallback in extension/background.js: a daemon that
@@ -1468,6 +1471,79 @@ async function main(): Promise<void> {
     bare.upsertFromHello({ instanceId: 'u-1', browser: 'edge' }, fakeOpen());
     bare.upsertFromHello({ instanceId: 'u-2', browser: 'edge' }, fakeOpen());
     assert(bare.suggestFor(bare.get('u-1')!) === null, 'unnamed twin Edge peers: no unique selector');
+  });
+
+  // ─── --browser resolves against INSTALLED profiles first ───
+  const KEPPTIC_EDGE = { family: 'edge', root: '/fake/Microsoft Edge', dir: 'Profile 2', name: 'KEPPTIC' };
+  const KEPPTIC_CHROME = { family: 'chrome', root: '/fake/Google/Chrome', dir: 'Profile 5', name: 'Kepptic' };
+
+  await test('installed: two profiles match, one connected → BRIDGE_AMBIGUOUS at once', async () => {
+    const reg = new PeerRegistry(() => {}, () => 'KEPPTIC', () => [KEPPTIC_EDGE, KEPPTIC_CHROME]);
+    reg.upsertFromHello({ instanceId: 'edge-k', browser: 'edge', extensionId: EXT }, fakeOpen());
+    const r = reg.decide('kepptic', 9223);
+    assert(r.winners.length === 0 && r.selection.code === 'BRIDGE_AMBIGUOUS', `got ${r.selection.code}`);
+    assert(r.selection.message!.includes('edge:KEPPTIC') && r.selection.message!.includes('chrome:Kepptic'), r.selection.message!);
+    assert(reg.decide('edge:kepptic', 9223).winners[0]?.instanceId === 'edge-k', 'brand-qualified narrows to the one installed profile');
+    // bridge use shares the rule.
+    const base = reserveBase();
+    const b = await Bridge.create(base, () => undefined, {
+      graceMs: GRACE_MS, livenessMs: LIVENESS_MS, settleMs: SETTLE_MS,
+      profileLookup: () => 'KEPPTIC', installedProfiles: () => [KEPPTIC_EDGE, KEPPTIC_CHROME],
+    });
+    const ext = new FakeExtension();
+    ext.extensionId = EXT;
+    try {
+      await ext.connect(base, 'edge-k');
+      let err: any = null;
+      try { await b.use('Kepptic'); } catch (e) { err = e; }
+      assert(err?.code === 'BRIDGE_AMBIGUOUS' && /chrome:Kepptic/.test(err.message), `use: ${err?.code} ${err?.message}`);
+    } finally {
+      for (const c of ext.connections) c.close();
+      b.close();
+      await sleep(20);
+    }
+  });
+
+  await test('installed: one match connecting late binds it, not an earlier label match', async () => {
+    const base = reserveBase();
+    const names: Record<string, string> = { 'edge-k': 'KEPPTIC', 'chrome-x': 'Personal' };
+    const b = await Bridge.create(base, () => undefined, {
+      graceMs: GRACE_MS, livenessMs: 10_000, settleMs: 100,
+      profileLookup: (id) => names[id] ?? '', installedProfiles: () => [KEPPTIC_EDGE],
+    });
+    b.setBindFilter('kepptic');
+    const chrome = new FakeExtension();
+    chrome.browser = 'chrome';
+    chrome.profile = 'Kepptic'; // popup label: matches by text, is not the installed profile
+    chrome.extensionId = EXT;
+    const edge = new FakeExtension();
+    edge.extensionId = EXT;
+    try {
+      const c = await chrome.connect(base, 'chrome-x');
+      await until(() => b.selection.state === 'no-candidate', 'settle closes with only the label match');
+      assert(/edge:KEPPTIC \(Profile 2\)/.test(b.selection.message!), b.selection.message!);
+      assert(b.boundInstanceId === null, 'label match is not bound');
+      const e = await edge.connect(base, 'edge-k');
+      await until(() => b.boundInstanceId === 'edge-k', 'installed profile binds once it connects');
+      await until(() => e.role === 'bound', 'edge told it is bound');
+      assert(c.role !== 'bound', `chrome stays parked (${c.role})`);
+    } finally {
+      for (const x of [...chrome.connections, ...edge.connections]) x.close();
+      b.close();
+      await sleep(20);
+    }
+  });
+
+  await test('installed: match never connects → no-candidate naming it', async () => {
+    const reg = new PeerRegistry(() => {}, () => 'Kepptic', () => [KEPPTIC_EDGE]);
+    reg.upsertFromHello({ instanceId: 'chrome-x', browser: 'chrome', label: 'KEPPTIC', extensionId: EXT }, fakeOpen());
+    const r = reg.decide('KEPPTIC', 9223);
+    assert(r.winners.length === 0 && r.selection.code === 'BRIDGE_NO_CANDIDATE', `got ${r.selection.code}`);
+    assert(/installed profile edge:KEPPTIC \(Profile 2\).*has not connected/.test(r.selection.message!), r.selection.message!);
+    // No installed match: the connected-peer rule still applies.
+    const none = new PeerRegistry(() => {}, () => 'Kepptic', () => []);
+    none.upsertFromHello({ instanceId: 'chrome-x', browser: 'chrome', extensionId: EXT }, fakeOpen());
+    assert(none.decide('kepptic', 9223).winners[0]?.instanceId === 'chrome-x', 'falls back to connected peers');
   });
 
   await test('bridge use with an unknown name fails with BRIDGE_NO_CANDIDATE', async () => {

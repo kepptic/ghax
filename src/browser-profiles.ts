@@ -305,3 +305,76 @@ export function clearProfileCache(): void {
 export function profileCacheSize(): number {
   return cache.size;
 }
+
+/** A browser profile with the ghax bridge extension installed, read from disk. */
+export interface InstalledProfile {
+  /** Hello `browser` family: edge, chrome, or chromium (Brave, Chromium). */
+  family: string;
+  /** User Data root. */
+  root: string;
+  /** Profile directory ("Profile 2"). */
+  dir: string;
+  /** Name from Local State `.profile.info_cache[dir].name`; the dir when unnamed. */
+  name: string;
+}
+
+/** User Data root → hello family. Mirrors BROWSERS in crates/cli/src/profiles.rs. */
+function familyOfRoot(root: string): string {
+  const r = root.toLowerCase();
+  if (r.includes('edge')) return 'edge';
+  if (r.includes('chrome') && !r.includes('chromium')) return 'chrome';
+  return 'chromium';
+}
+
+function readJsonSync(file: string, max: number): any {
+  try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile() || st.size > max) return null;
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function hasUnpackedBridge(profileDir: string): boolean {
+  for (const f of ['Secure Preferences', 'Preferences']) {
+    const settings = readJsonSync(path.join(profileDir, f), MAX_LOCAL_STATE_BYTES)?.extensions?.settings;
+    if (!settings || typeof settings !== 'object') continue;
+    for (const e of Object.values<any>(settings)) {
+      const p = typeof e?.path === 'string' ? e.path : '';
+      if (!p || !path.isAbsolute(p)) continue;
+      const name = readJsonSync(path.join(p, 'manifest.json'), 1024 * 1024)?.name;
+      if (typeof name === 'string' && name.toLowerCase().includes('ghax bridge')) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Every profile with the ghax bridge installed unpacked: the same data
+ * `ghax bridge profiles` reads (crates/cli/src/profiles.rs). Synchronous and
+ * small (one Local State plus two Preferences files per profile), read when a
+ * `--browser` selection is decided, never per frame.
+ *
+ * shortcut: macOS default roots only (or GHAX_BROWSER_PROFILE_ROOTS, family
+ * guessed from the root path); elsewhere, and for --user-data-dir profiles,
+ * the list is empty and selection falls back to matching connected peers.
+ * Upgrade trigger: the Rust discovery gains Linux/Windows roots.
+ */
+export function installedBridgeProfiles(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): InstalledProfile[] {
+  if (env.GHAX_BROWSER_PROFILE_ROOTS === undefined && platform !== 'darwin') return [];
+  const out: InstalledProfile[] = [];
+  for (const root of profileRoots('', platform, env)) {
+    const info = readJsonSync(path.join(root, 'Local State'), MAX_LOCAL_STATE_BYTES)?.profile?.info_cache;
+    if (!info || typeof info !== 'object') continue;
+    for (const [dir, entry] of Object.entries<any>(info)) {
+      if (!hasUnpackedBridge(path.join(root, dir))) continue;
+      const name = typeof entry?.name === 'string' && entry.name ? entry.name : dir;
+      out.push({ family: familyOfRoot(root), root, dir, name });
+    }
+  }
+  return out;
+}

@@ -6,7 +6,7 @@
  * bound/degraded state machine; those stay in Bridge.
  */
 import { WebSocket } from 'ws';
-import { cachedProfileName, lookupProfileName } from './browser-profiles';
+import { cachedProfileName, installedBridgeProfiles, lookupProfileName, type InstalledProfile } from './browser-profiles';
 import { mintAliases, sanitizeLabel } from './tab-identity';
 
 /**
@@ -145,7 +145,60 @@ export class PeerRegistry {
   constructor(
     private readonly log: (msg: string) => void,
     private readonly lookupProfile: ProfileLookup = defaultProfileLookup,
+    private readonly installedProfiles: () => InstalledProfile[] = installedBridgeProfiles,
   ) {}
+
+  private installedCache: { at: number; list: InstalledProfile[] } | null = null;
+
+  /** Installed bridge profiles, re-read from disk at most once a second. */
+  private installed(): InstalledProfile[] {
+    const now = Date.now();
+    if (!this.installedCache || now - this.installedCache.at > 1000) {
+      let list: InstalledProfile[] = [];
+      try { list = this.installedProfiles(); } catch { list = []; }
+      this.installedCache = { at: now, list };
+    }
+    return this.installedCache.list;
+  }
+
+  /**
+   * Installed bridge profiles a `--browser` / `bridge use` selector names by
+   * profile name (case-insensitive, exact; `brand:name` narrows by brand).
+   * Resolving against what is INSTALLED, not what happens to be connected, is
+   * what keeps the choice independent of which service worker woke first.
+   * Empty for `all`, bare brands with no profile of that name, and machines
+   * where the profiles can't be read (see installedBridgeProfiles).
+   */
+  installedFor(selector: string | null): InstalledProfile[] {
+    if (!selector || selector.trim().toLowerCase() === BIND_ALL) return [];
+    const q = PeerRegistry.parseSelector(selector.trim().toLowerCase());
+    if (q.brand !== null && q.name === '') return [];
+    return this.installed().filter(
+      (i) => i.name.toLowerCase() === q.name && (q.brand === null || i.family === q.brand),
+    );
+  }
+
+  /**
+   * True when a peer IS that installed profile: same brand family and the
+   * browser's own profile name (never the popup label, which anyone can type).
+   */
+  static isProfilePeer(p: Peer, prof: InstalledProfile): boolean {
+    return p.browser.toLowerCase() === prof.family && p.autoFull !== '' && p.autoFull.toLowerCase() === prof.name.toLowerCase();
+  }
+
+  static describeInstalled(i: InstalledProfile): string {
+    return `${i.family}:${i.name} (${i.dir})`;
+  }
+
+  /** BRIDGE_AMBIGUOUS text for a selector that names several installed profiles. */
+  installedAmbiguity(selector: string, hits: InstalledProfile[]): string {
+    const forms = hits.map((i) => {
+      const form = `${i.family}:${i.name}`;
+      const unique = this.installed().filter((j) => j.family === i.family && j.name.toLowerCase() === i.name.toLowerCase()).length === 1;
+      return unique ? (/\s/.test(form) ? `"${form}"` : form) : `${PeerRegistry.describeInstalled(i)} has no unique selector, rename one profile`;
+    });
+    return `BRIDGE_AMBIGUOUS: ${hits.length} installed browser profiles match '${selector}' (${hits.map((i) => PeerRegistry.describeInstalled(i)).join(', ')}); pick one with --browser ${[...new Set(forms)].join(' | ')}. Nothing is bound until \`ghax bridge use <id|brand:name>\``;
+  }
 
   get(instanceId: string): Peer | undefined {
     return this.peers.get(instanceId);
@@ -219,6 +272,15 @@ export class PeerRegistry {
   /** Connected peers whose profile lookup is still running and that the selector could still name. */
   pendingFor(selector: string | null): Peer[] {
     if (!selector || selector === BIND_ALL) return [];
+    const inst = this.installedFor(selector);
+    if (inst.length > 1) return [];
+    if (inst.length === 1) {
+      // Pinned to one installed profile: only a same-brand peer whose name is
+      // still unknown could turn out to be it, and only until it has shown up.
+      const open = this.all().filter((p) => p.ws?.readyState === WebSocket.OPEN);
+      if (open.some((p) => PeerRegistry.isProfilePeer(p, inst[0]))) return [];
+      return open.filter((p) => this.pendingLookups.has(p.instanceId) && p.browser.toLowerCase() === inst[0].family);
+    }
     const q = PeerRegistry.parseSelector(selector.trim().toLowerCase());
     return this.all().filter(
       (p) => this.pendingLookups.has(p.instanceId)
@@ -233,7 +295,11 @@ export class PeerRegistry {
   }
 
   matchesFilter(p: Peer, filter: string | null): boolean {
-    return !filter || filter === BIND_ALL || PeerRegistry.nameMatches(p, filter);
+    if (!filter || filter === BIND_ALL) return true;
+    const inst = this.installedFor(filter);
+    if (inst.length > 1) return false;
+    if (inst.length === 1) return PeerRegistry.isProfilePeer(p, inst[0]);
+    return PeerRegistry.nameMatches(p, filter);
   }
 
   /**
@@ -245,6 +311,7 @@ export class PeerRegistry {
    */
   decide(filter: string | null, port: number): { selection: BridgeSelection; winners: Peer[] } {
     const seen = this.all();
+    const installed = this.installedFor(filter);
     const pending = this.pendingFor(filter);
     const instances: BridgeCandidate[] = seen.map((p) => ({
       instanceId: p.instanceId,
@@ -258,6 +325,15 @@ export class PeerRegistry {
     }));
     const candidates = seen.filter((p) => p.ws?.readyState === WebSocket.OPEN && this.matchesFilter(p, filter));
     const list = instances.map((i) => `${i.browser || '?'} · ${i.profile || i.label || '-'} · ${i.instanceId} · :${i.port}`).join('; ');
+    if (installed.length > 1) {
+      // Several installed profiles carry this name: refuse now, however many
+      // of them happen to be connected yet.
+      const message = this.installedAmbiguity(filter!, installed);
+      return {
+        selection: { state: 'ambiguous', code: 'BRIDGE_AMBIGUOUS', message, filter, instances },
+        winners: [],
+      };
+    }
     // `all` asked for every candidate by name, so several is the answer, not
     // an ambiguity. Zero still refuses below.
     if (pending.length > 0) {
@@ -271,7 +347,9 @@ export class PeerRegistry {
       return { selection: { state: 'bound', filter, instances }, winners: candidates };
     }
     if (candidates.length === 0) {
-      const message = filter
+      const message = installed.length === 1
+        ? `BRIDGE_NO_CANDIDATE: installed profile ${PeerRegistry.describeInstalled(installed[0])} matches --browser ${filter} but has not connected; open a window in that profile (seen: ${list || 'none'})`
+        : filter
         ? `BRIDGE_NO_CANDIDATE: no connected browser matches --browser ${filter} (seen: ${list || 'none'})`
         : `BRIDGE_NO_CANDIDATE: no connected browser (seen: ${list || 'none'})`;
       return {
