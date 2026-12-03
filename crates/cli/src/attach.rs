@@ -1932,7 +1932,14 @@ fn selection_failure(body: &serde_json::Value) -> Option<String> {
                 _ => text(i, "label"),
             };
             let pick = match i.get("suggest").and_then(|v| v.as_str()) {
-                Some(s) if state == "ambiguous" && !s.is_empty() => format!("  → --browser {s}"),
+                Some(s) if state == "ambiguous" && !s.is_empty() => {
+                    // Quote forms with whitespace so they paste into a shell as one arg.
+                    if s.chars().any(char::is_whitespace) {
+                        format!("  → --browser '{s}'")
+                    } else {
+                        format!("  → --browser {s}")
+                    }
+                }
                 _ if state == "ambiguous" => "  → no unique selector".to_string(),
                 _ => String::new(),
             };
