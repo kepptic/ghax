@@ -6,6 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+_No changes yet._
+
+## [0.20.2] - 2026-12-03
 ### Fixed
 
 - `ghax attach --launch` no longer auto-picks a CDP port in 9223-9232. Scratch browsers parked there held every bridge port, so `ghax attach --extension` failed with "no free port" and nobody could reach the real browser. Auto-pick now jumps from 9222 to 9233 and up. An explicit `--port` is still honored.
@@ -1995,7 +1998,8 @@ triples (macOS x64/ARM, Linux x64/ARM, Windows x64).
 - `--json` flag on every command for machine-readable output.
 - `bun build --compile` single-binary CLI + Node ESM daemon bundle.
 
-[Unreleased]: https://github.com/kepptic/ghax/compare/v0.20.1...HEAD
+[Unreleased]: https://github.com/kepptic/ghax/compare/v0.20.2...HEAD
+[0.20.2]: https://github.com/kepptic/ghax/compare/v0.20.1...v0.20.2
 [0.20.1]: https://github.com/kepptic/ghax/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/kepptic/ghax/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/kepptic/ghax/compare/v0.18.0...v0.19.0
