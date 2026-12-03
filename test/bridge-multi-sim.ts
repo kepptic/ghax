@@ -1378,6 +1378,28 @@ async function main(): Promise<void> {
     assert(reg.decide('firefox', 9223).selection.code === 'BRIDGE_NO_CANDIDATE', 'no match refuses');
   });
 
+  await test('--browser / bridge use match by profile name (pure)', async () => {
+    const names: Record<string, string> = { 'aaaaaa-1': 'KEPPTIC', 'bbbbbb-2': 'Kepptic', 'cccccc-3': 'DAG Tech' };
+    const brands: Record<string, string> = { 'aaaaaa-1': 'edge', 'bbbbbb-2': 'chrome', 'cccccc-3': 'edge' };
+    const reg = new PeerRegistry(() => {}, (id) => names[id] ?? '');
+    const fakeWs = () => ({ readyState: WebSocket.OPEN, close() {} }) as unknown as WebSocket;
+    for (const id of Object.keys(names)) reg.upsertFromHello({ instanceId: id, browser: brands[id], extensionId: 'a'.repeat(32) }, fakeWs());
+    const one = reg.decide('dag tech', 9223);
+    assert(one.winners.length === 1 && one.winners[0].instanceId === 'cccccc-3', 'profile name, case-insensitive');
+    assert(reg.decide('dag', 9223).selection.code === 'BRIDGE_NO_CANDIDATE', 'partial name is no match');
+    const amb = reg.decide('kepptic', 9223);
+    assert(amb.selection.code === 'BRIDGE_AMBIGUOUS' && amb.winners.length === 0, 'two browsers share the name: refused');
+    assert(amb.selection.message!.includes('edge:KEPPTIC') && amb.selection.message!.includes('chrome:Kepptic'), amb.selection.message!);
+    assert(reg.decide('edge:KEPPTIC', 9223).winners[0]?.instanceId === 'aaaaaa-1', 'edge:KEPPTIC resolves');
+    assert(reg.decide('CHROME:kepptic', 9223).winners[0]?.instanceId === 'bbbbbb-2', 'chrome:kepptic resolves');
+    assert(reg.decide('chrome:DAG Tech', 9223).selection.code === 'BRIDGE_NO_CANDIDATE', 'wrong brand prefix: no match');
+    assert(reg.match('kepptic').length === 2 && reg.match('edge:kepptic').length === 1, 'bridge use shares the rule');
+    // A popup label overrides the browser's own name.
+    reg.upsertFromHello({ instanceId: 'cccccc-3', browser: 'edge', label: 'Ops', extensionId: 'a'.repeat(32) }, fakeWs());
+    assert(reg.decide('ops', 9223).winners.length === 1, 'label matches');
+    assert(reg.decide('dag tech', 9223).selection.code === 'BRIDGE_NO_CANDIDATE', 'label wins over browser profile name');
+  });
+
   await test('PeerRegistry.match returns both on an ambiguous label (pure)', async () => {
     const reg = new PeerRegistry(() => {});
     const fakeWs = () => ({ readyState: WebSocket.OPEN, close() {} }) as unknown as WebSocket;

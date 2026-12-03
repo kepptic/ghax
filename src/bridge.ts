@@ -1370,10 +1370,10 @@ export class Bridge extends EventEmitter {
     }
     if (matches.length > 1) {
       const rows = matches
-        .map((p) => `  ${p.browser} · ${p.label || '-'} · ${p.instanceId} · :${this.port}`)
+        .map((p) => `  ${p.browser} · ${p.profile || p.label || '-'} · ${p.instanceId} · :${this.port}  → ${this.registry.suggestFor(p)}`)
         .join('\n');
       throw new Error(
-        `bridge: '${selector}' matches ${matches.length} instances; use an instanceId (or a unique prefix) or a distinct label:\n${rows}`,
+        `bridge: '${selector}' matches ${matches.length} instances; use an instanceId (or a unique prefix) or the brand:name form shown:\n${rows}`,
       );
     }
     return matches[0];

@@ -44,6 +44,10 @@ export interface BridgeCandidate {
   instanceId: string;
   browser: string;
   label: string;
+  /** Popup label, else the browser's own profile name; '' when unknown. */
+  profile: string;
+  /** Exact `--browser` / `bridge use` form that names only this instance. */
+  suggest: string;
   /** The bridge port the instance reached — this daemon's. */
   port: number;
   connected: boolean;
@@ -157,12 +161,29 @@ export class PeerRegistry {
     return `${p.browser || 'browser'}·${this.shortId(p.instanceId)}${label}`;
   }
 
+  /**
+   * The one selector rule behind `--browser` and `bridge use`: browser brand,
+   * popup label, profile name (the browser's own, unless a popup label
+   * overrides it), or `brand:name`. Case-insensitive, exact.
+   */
+  static nameMatches(p: Peer, selector: string): boolean {
+    const want = selector.trim().toLowerCase();
+    if (!want) return false;
+    const names = [p.label, p.profile].filter((n) => n !== '').map((n) => n.toLowerCase());
+    if (p.browser.toLowerCase() === want || names.includes(want)) return true;
+    const colon = want.indexOf(':');
+    if (colon <= 0) return false;
+    return p.browser.toLowerCase() === want.slice(0, colon).trim() && names.includes(want.slice(colon + 1).trim());
+  }
+
+  /** The `brand:name` form that picks this peer, or its instance id when it has no name. */
+  suggestFor(p: Peer): string {
+    const name = p.profile || p.label;
+    return name && p.browser ? `${p.browser.toLowerCase()}:${name}` : p.instanceId;
+  }
+
   matchesFilter(p: Peer, filter: string | null): boolean {
-    return !filter
-      || filter === BIND_ALL
-      || p.browser.toLowerCase() === filter
-      || p.label.toLowerCase() === filter
-      || (p.profile !== '' && p.profile.toLowerCase() === filter);
+    return !filter || filter === BIND_ALL || PeerRegistry.nameMatches(p, filter);
   }
 
   /**
@@ -178,12 +199,14 @@ export class PeerRegistry {
       instanceId: p.instanceId,
       browser: p.browser,
       label: p.label,
+      profile: p.profile,
+      suggest: this.suggestFor(p),
       port,
       connected: p.ws?.readyState === WebSocket.OPEN,
       matches: this.matchesFilter(p, filter),
     }));
     const candidates = seen.filter((p) => p.ws?.readyState === WebSocket.OPEN && this.matchesFilter(p, filter));
-    const list = instances.map((i) => `${i.browser || '?'} · ${i.label || '-'} · ${i.instanceId} · :${i.port}`).join('; ');
+    const list = instances.map((i) => `${i.browser || '?'} · ${i.profile || i.label || '-'} · ${i.instanceId} · :${i.port}`).join('; ');
     // `all` asked for every candidate by name, so several is the answer, not
     // an ambiguity. Zero still refuses below.
     if (candidates.length === 1 || (filter === BIND_ALL && candidates.length > 1)) {
@@ -199,7 +222,7 @@ export class PeerRegistry {
       };
     }
     const why = filter
-      ? `${candidates.length} browsers match --browser ${filter}; give each a distinct label in the extension popup`
+      ? `${candidates.length} browsers match --browser ${filter}; pick one with ${candidates.map((p) => `--browser ${this.suggestFor(p)}`).join(' | ')}`
       : `${candidates.length} browsers connected and no --browser to pick one`;
     const message = `BRIDGE_AMBIGUOUS: ${why} (${list}). Nothing is bound until \`ghax bridge use <id|browser|label>\``;
     return {
@@ -216,9 +239,7 @@ export class PeerRegistry {
     const want = selector.trim().toLowerCase();
     return this.all().filter(
       (p) => p.instanceId.toLowerCase().startsWith(want)
-        || p.browser.toLowerCase() === want
-        || p.label.toLowerCase() === want
-        || (p.profile !== '' && p.profile.toLowerCase() === want)
+        || PeerRegistry.nameMatches(p, want)
         // The tab-id prefix, so a refusal's `ghax bridge use <alias>` works.
         || this.aliasOf(p.instanceId) === want,
     );

@@ -6,7 +6,8 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-_No changes yet._
+### Added
+- `ghax attach --extension --browser <X>` and `ghax bridge use <X>` match a connected browser by its Chrome/Edge profile name (as listed by `ghax bridge profiles`), case-insensitive and exact. A popup label still wins when set. When several browsers share a name the attach is refused as before, and the error now lists the `brand:name` forms (`edge:KEPPTIC`, `chrome:Kepptic`) that pick one; those forms are accepted by both commands.
 
 ## [0.19.0] - 2026-12-03
 ### Added
