@@ -7,6 +7,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 ### Fixed
 - Bump `ws` to 8.23.1 for GHSA-37g9-w4hg-h9qr (memory exhaustion via unbounded pong replies). `npm audit` in CI was failing on it.
+- Bump `url` to 2.5.9 (stack overflow in `Url::origin()` on nested `blob:` URLs) and `pin-project-lite` to 0.2.19 (0.2.17 was yanked). cargo-deny was failing on both.
 
 ## [0.17.6] - 2026-11-16
 ### Added
