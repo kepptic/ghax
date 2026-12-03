@@ -6,6 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+_No changes yet._
+
+## [0.21.0] - 2026-12-03
 ### Added
 
 - **Bridge over Chrome native messaging.** The extension now finds daemons through a native host, `com.kepptic.ghax` (`dist/ghax-native-host.mjs`), instead of dialling 9223-9262: one `chrome.runtime.connectNative` channel, over which the host lists the bridge daemons in the daemon registry (`~/.ghax/daemons`) and relays each daemon's WebSocket frames, split under Chrome's 1 MiB message cap. The daemon-side protocol (hello, pairing, dispositions) is unchanged, and daemons still bind in 9223-9262, so an extension that still scans keeps finding them. Before relaying the extension's hello the host checks the listener is the registered daemon: it answers a random challenge with an HMAC over a per-daemon nonce kept in its 0600 registry entry, so a process that took a dead daemon's port never sees the pairing token. Frames are split by encoded UTF-8 size. `npm run install-link` and `install-release.sh` write the launcher and the host manifests for Chrome, Edge and Chromium (macOS and Linux), allowing the extension id of the dir they install (`--extension-dir`) plus any ghax bridge found in browser profiles. `ghax-native-host.mjs --uninstall` removes them. `ghax version --full` warns when the launcher's node binary is gone. The registry dir is refused if it is a symlink or another user's, and tightened to 0700. The extension gains the `nativeMessaging` permission: reload it after updating.
@@ -2012,7 +2015,8 @@ triples (macOS x64/ARM, Linux x64/ARM, Windows x64).
 - `--json` flag on every command for machine-readable output.
 - `bun build --compile` single-binary CLI + Node ESM daemon bundle.
 
-[Unreleased]: https://github.com/kepptic/ghax/compare/v0.20.3...HEAD
+[Unreleased]: https://github.com/kepptic/ghax/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/kepptic/ghax/compare/v0.20.3...v0.21.0
 [0.20.3]: https://github.com/kepptic/ghax/compare/v0.20.2...v0.20.3
 [0.20.2]: https://github.com/kepptic/ghax/compare/v0.20.1...v0.20.2
 [0.20.1]: https://github.com/kepptic/ghax/compare/v0.20.0...v0.20.1
