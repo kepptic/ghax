@@ -5,6 +5,10 @@ All notable changes to ghax are tracked here.
 Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+_No changes yet._
+
+## [0.20.1] - 2026-12-03
 ### Fixed
 - `ghax attach --extension --browser <name>` and `ghax bridge use <name>` resolve a profile name against the browser profiles that have the bridge installed (what `ghax bridge profiles` lists) before looking at connected browsers. A name that matches several installed profiles (Edge `KEPPTIC` and Chrome `Kepptic`) is refused with `BRIDGE_AMBIGUOUS` at once, listing `edge:KEPPTIC | chrome:Kepptic`, even when only one of them has connected yet; before, the pick depended on which extension woke first. A name that matches one installed profile binds only that browser and profile once it connects, never another connected browser whose label happens to match; until then the selection reports `installed profile <brand:name (dir)> ... has not connected`. Profiles are read on macOS only; elsewhere selection works as before.
 - Installed-profile resolution fails closed. A connected browser counts as an installed profile only when its own profile lookup pins it to the same User Data root and profile dir, never by display name. If a `Local State`, `Preferences` or extension `manifest.json` exists but can't be read, a bare name is refused with `BRIDGE_PROFILES_INCOMPLETE` ("can't verify <name> is unique", naming the file) and so is `brand:name` for that brand. An instance alias or id prefix that equals an installed profile name no longer bypasses the installed rule (`bridge use`, `tabs --browser`). The inventory is re-read at every decision (about 0.3 ms), and a bound browser that reconnects after a second match appeared is unbound and reported as ambiguous. `ghax attach` prints the daemon's reason, including peers whose profile lookup failed, instead of `0 browsers match (none)`.
@@ -1989,7 +1993,8 @@ triples (macOS x64/ARM, Linux x64/ARM, Windows x64).
 - `--json` flag on every command for machine-readable output.
 - `bun build --compile` single-binary CLI + Node ESM daemon bundle.
 
-[Unreleased]: https://github.com/kepptic/ghax/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/kepptic/ghax/compare/v0.20.1...HEAD
+[0.20.1]: https://github.com/kepptic/ghax/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/kepptic/ghax/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/kepptic/ghax/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/kepptic/ghax/compare/v0.17.7...v0.18.0
