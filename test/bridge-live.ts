@@ -294,6 +294,29 @@ async function main(): Promise<void> {
     assert(v.stdout.trim() === '0', 'the covered button must not have been clicked');
   });
 
+  await test('accessibility audits the top frame and same-process iframes, skips cross-origin ones, restores window.axe', async () => {
+    const img = '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">';
+    const stub = '<script>window.axe={run:async()=>({violations:[],incomplete:[]}),getRules:()=>[1],version:"0"}</script>';
+    type D = { violations: Array<{ id: string }>; axeVersion: string; skippedFrames: Array<{ url: string; reason: string }> };
+    const top = await run(['accessibility', '--url', fixture(`<main lang="en">${stub}${img}</main>`), '--json']);
+    assert(top.code === 1, `top-frame violation should exit 1, got ${top.code}: ${top.stderr}`);
+    const d = parse<D>(top.stdout);
+    assert(d.violations.some((v) => v.id === 'image-alt') && d.axeVersion !== '0', `stub must not win: ${top.stdout.slice(0, 300)}`);
+    const kept = await run(['eval', 'window.axe.version']);
+    assert(kept.stdout.trim().replace(/"/g, '') === '0', `page stub not restored: ${kept.stdout}`);
+    const same = await run(['a11y', '--url', fixture(`<iframe title="x" src="${fixture(img)}"></iframe>`), '--json']);
+    const ds = parse<D>(same.stdout);
+    assert(ds.violations.some((v) => v.id === 'image-alt') && ds.skippedFrames.length === 0, `same-origin iframe not audited: ${same.stdout.slice(0, 300)}`);
+    const xsrc = fixture(img).replace('127.0.0.1', 'localhost');
+    const cross = await run(['accessibility', '--url', fixture(`<iframe title="x" src="${xsrc}"></iframe>`), '--json']);
+    const dx = parse<D>(cross.stdout);
+    assert(dx.skippedFrames.some((f) => f.reason === 'bridge: iframes not audited'), `cross-origin iframe should be skipped: ${cross.stdout.slice(0, 300)}`);
+    const bad = await run(['accessibility', '--tags', 'wcag2a,bogus']);
+    assert(bad.code === 2 && /bogus/.test(bad.stderr), `bogus tags should exit 2: ${bad.code} ${bad.stderr}`);
+    const churn = await run(['accessibility', '--url', fixture(`<iframe src="${fixture('<script>setTimeout(()=>location.reload(),50)</script>')}"></iframe>`)]);
+    assert(churn.code === 4 && /page changed during accessibility audit/.test(churn.stderr), `churn should exit 4: ${churn.code} ${churn.stderr}`);
+  });
+
   await test('goto data: fails fast and says why (Chrome blocks it for extensions)', async () => {
     const started = Date.now();
     const r = await run(['goto', 'data:text/html,x']);

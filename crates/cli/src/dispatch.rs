@@ -298,7 +298,8 @@ fn dispatch_inner(cfg: &Config, verb: &str, rest: &[String]) -> Result<i32> {
         "expect" => return crate::expect::cmd_expect(cfg, rest),
         "find-el" => return crate::find_el::cmd_find_el(cfg, rest),
         "gif" => return small::cmd_gif(cfg, rest),
-        "qa" => return qa::cmd_qa(cfg, &args::parse(rest)),
+        // `--accessibility` is a switch: it must not swallow a positional URL.
+        "qa" => return qa::cmd_qa(cfg, &parse_switches(rest, &["accessibility"])),
         "canary" => return canary::cmd_canary(cfg, &args::parse(rest)),
         "review" => return review::cmd_review(&args::parse(rest)),
         "ship" => return ship::cmd_ship(&args::parse(rest)),
@@ -334,12 +335,14 @@ fn dispatch_inner(cfg: &Config, verb: &str, rest: &[String]) -> Result<i32> {
         }
 
         // Exit 1 (EXIT_ASSERT; 2 means not attached) when the daemon reports a serious/critical violation.
-        "a11y" => {
+        // `a11y` is an alias.
+        "accessibility" | "a11y" => {
             let parsed = args::parse(rest);
             let port = state::require_daemon(cfg)?;
             let data = rpc::call(
                 port,
-                "a11y",
+                // Send the name as typed so a new CLI still works against an old daemon.
+                verb,
                 parsed.positional_value(),
                 parsed.opts_without_json(),
             )?;

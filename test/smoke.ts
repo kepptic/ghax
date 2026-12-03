@@ -1637,7 +1637,7 @@ c('perf returns CWV + navigation timing shape', async () => {
   assert(data.cwv && typeof data.cwv.cls === 'number', 'cwv.cls shape');
 });
 
-c('a11y reports violations (exit 1) and passes a clean page (exit 0)', async () => {
+c('accessibility reports violations (exit 1) and passes a clean page (exit 0)', async () => {
   const bad = '<!doctype html><html lang="en"><head><title>bad</title></head><body><main><h1>t</h1><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><input type="text" id="x"></main></body></html>';
   const good = '<!doctype html><html lang="en"><head><title>good</title></head><body><main><h1>t</h1><label for="x">Name</label><input type="text" id="x"></main></body></html>';
   const server = createServer((req, res) => {
@@ -1647,7 +1647,7 @@ c('a11y reports violations (exit 1) and passes a clean page (exit 0)', async () 
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   try {
     const port = (server.address() as AddressInfo).port;
-    const r1 = await run(['a11y', '--url', `http://127.0.0.1:${port}/bad`, '--json'], { allowFailure: true });
+    const r1 = await run(['accessibility', '--url', `http://127.0.0.1:${port}/bad`, '--json'], { allowFailure: true });
     assert(r1.exitCode === 1, `bad page exit ${r1.exitCode}: ${r1.stderr}`);
     const d1 = parseJson<{ violations: Array<{ id: string; nodes: unknown[] }>; counts: { violations: number } }>(r1.stdout);
     const ids = d1.violations.map((v) => v.id);
@@ -1662,7 +1662,7 @@ c('a11y reports violations (exit 1) and passes a clean page (exit 0)', async () 
   }
 });
 
-c('a11y ignores a page stub window.axe, survives <div id="axe">, audits iframes, rejects bogus tags', async () => {
+c('accessibility (and alias a11y) ignores a page stub window.axe, survives <div id="axe">, audits iframes, rejects bogus tags', async () => {
   const img = '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">';
   const page = (body: string, head = '') => `<!doctype html><html lang="en"><head><title>t</title>${head}</head><body><main><h1>t</h1>${body}</main></body></html>`;
   const pages: Record<string, string> = {
@@ -1683,22 +1683,22 @@ c('a11y ignores a page stub window.axe, survives <div id="axe">, audits iframes,
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     type D = { violations: Array<{ id: string }>; axeVersion: string; ruleCount: number };
     for (const p of ['/stub', '/divid', '/frame']) {
-      const r = await run(['a11y', '--url', `${base}${p}`, '--json'], { allowFailure: true });
+      const r = await run(['accessibility', '--url', `${base}${p}`, '--json'], { allowFailure: true });
       assert(r.exitCode === 1, `${p} exit ${r.exitCode}: ${r.stderr}`);
       const d = parseJson<D>(r.stdout);
       assert(d.violations.some((v) => v.id === 'image-alt'), `${p}: image-alt missing`);
       assert(d.axeVersion !== '0' && d.ruleCount > 0, `${p}: axeVersion/ruleCount ${d.axeVersion}/${d.ruleCount}`);
     }
-    await run(['a11y', '--url', `${base}/stub`], { allowFailure: true });
+    await run(['accessibility', '--url', `${base}/stub`], { allowFailure: true });
     const stubKept = await run(['eval', 'window.axe.version']);
     assert(stubKept.stdout.trim().replace(/"/g, '') === '0', `page stub not restored: ${stubKept.stdout}`);
     const bad = await run(['a11y', '--tags', 'bogus', '--json'], { allowFailure: true });
     assert(bad.exitCode === 2, `bogus tags exit ${bad.exitCode}`);
-    const mixed = await run(['a11y', '--url', `${base}/clean`, '--tags', 'wcag2a,bogus', '--json'], { allowFailure: true });
+    const mixed = await run(['accessibility', '--url', `${base}/clean`, '--tags', 'wcag2a,bogus', '--json'], { allowFailure: true });
     assert(mixed.exitCode === 2 && /bogus/.test(mixed.stderr + mixed.stdout), `mixed tags exit ${mixed.exitCode}: ${mixed.stderr}`);
-    const churn = await run(['a11y', '--url', `${base}/churn`, '--json'], { allowFailure: true });
-    assert(churn.exitCode === 4 && /page changed during a11y audit/.test(churn.stderr + churn.stdout), `churn exit ${churn.exitCode}: ${churn.stderr}${churn.stdout.slice(0, 200)}`);
-    const bare = await run(['a11y', '--tags'], { allowFailure: true });
+    const churn = await run(['accessibility', '--url', `${base}/churn`, '--json'], { allowFailure: true });
+    assert(churn.exitCode === 4 && /page changed during accessibility audit/.test(churn.stderr + churn.stdout), `churn exit ${churn.exitCode}: ${churn.stderr}${churn.stdout.slice(0, 200)}`);
+    const bare = await run(['accessibility', '--tags'], { allowFailure: true });
     assert(bare.exitCode === 2, `bare --tags exit ${bare.exitCode}`);
   } finally {
     server.closeAllConnections?.();
@@ -2472,6 +2472,47 @@ c('qa --crawl discovers and visits URLs under a root', async () => {
   const report = JSON.parse(fs.readFileSync(outPath, 'utf-8')) as { urlsAttempted: number };
   assert(report.urlsAttempted >= 1, `qa crawl urlsAttempted: ${report.urlsAttempted}`);
   fs.unlinkSync(outPath);
+});
+
+c('qa --accessibility adds a per-page summary and exits 1 on serious violations', async () => {
+  const page = (body: string) => `<!doctype html><html lang="en"><head><title>t</title></head><body><main><h1>t</h1>${body}</main></body></html>`;
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    // /locked pins the injection nonce slot, so the audit errors for that page.
+    if (req.url === '/locked') { res.end(page(`<script>Object.defineProperty(window, '__ghaxAxeNonce', { value: 'x', writable: false, configurable: false });</script>`)); return; }
+    res.end(req.url === '/bad' ? page('<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">') : page(''));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const outPath = `/tmp/ghax-qa-a11y-${Date.now()}.json`;
+  try {
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    type R = { pages: Array<{ url: string; accessibility?: { violations: Record<string, number>; topRules: string[]; failed: boolean } }> };
+    const r = await run(['qa', '--accessibility', `${base}/bad`, `${base}/good`, '--out', outPath, '--no-screenshots'], { allowFailure: true });
+    assert(r.exitCode === 1, `qa --accessibility exit ${r.exitCode}: ${r.stderr.slice(-300)}`);
+    const rep = JSON.parse(fs.readFileSync(outPath, 'utf-8')) as R;
+    const [bad, good] = rep.pages;
+    assert(bad.accessibility?.failed === true && bad.accessibility.topRules.includes('image-alt'), `bad page: ${JSON.stringify(bad.accessibility)}`);
+    assert(bad.accessibility.violations.critical >= 1, `bad page critical count: ${JSON.stringify(bad.accessibility.violations)}`);
+    assert(good.accessibility?.failed === false && good.accessibility.topRules.length === 0, `good page: ${JSON.stringify(good.accessibility)}`);
+    const ok = await run(['qa', '--accessibility', '--tags', 'wcag2a', '--url', `${base}/good`, '--out', outPath, '--no-screenshots']);
+    assert(ok.exitCode === 0, `clean qa exit ${ok.exitCode}`);
+    const plain = await run(['qa', '--url', `${base}/bad`, '--out', outPath, '--no-screenshots']);
+    const pr = JSON.parse(fs.readFileSync(outPath, 'utf-8')) as R;
+    assert(plain.exitCode === 0 && pr.pages[0].accessibility === undefined, 'qa without the flag must not audit');
+    const badTags = await run(['qa', '--accessibility', '--tags', 'bogus', '--url', `${base}/good`, '--out', outPath, '--no-screenshots'], { allowFailure: true });
+    // Per-page audit error: zeroed violations keys, error set, page not counted ok.
+    const errRun = await run(['qa', '--accessibility', '--url', `${base}/locked`, '--out', outPath, '--no-screenshots'], { allowFailure: true });
+    const er = JSON.parse(fs.readFileSync(outPath, 'utf-8')) as R & { urlsOk: number };
+    const ea = er.pages[0].accessibility as { error?: string; violations: Record<string, number> } | undefined;
+    assert(errRun.exitCode === 4 && er.urlsOk === 0 && !!ea?.error, `audit error run: exit ${errRun.exitCode} urlsOk ${er.urlsOk} ${JSON.stringify(ea)}`);
+    assert(['critical', 'serious', 'moderate', 'minor', 'unknown'].every((k) => ea!.violations[k] === 0), `error violations keys: ${JSON.stringify(ea!.violations)}`);
+    assert(!/✓/.test(errRun.stderr), `error page must not show a tick: ${errRun.stderr.slice(-200)}`);
+    assert(badTags.exitCode === 2 && /bogus/.test(badTags.stderr), `bad tags exit ${badTags.exitCode}: ${badTags.stderr.slice(-200)}`);
+  } finally {
+    if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 c('canary runs 1+ cycles with short interval/max', async () => {

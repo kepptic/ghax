@@ -5,8 +5,17 @@ All notable changes to ghax are tracked here.
 Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Added
+- `ghax qa --accessibility [--tags ...]` runs the accessibility audit on every crawled page. Each page in the report gets `accessibility: {violations: {critical, serious, moderate, minor, unknown}, topRules, incomplete, failed}`. With the flag set, qa exits 1 when any page has a serious or critical violation (navigation or audit errors still exit 4); a bad `--tags` value stops the run with a usage error (exit 2). Each page also lists `skippedFrames`, the stderr line shows "N frames not audited", and a page whose audit errors gets zeroed `violations` keys plus `error` and is not counted in `urlsOk`.
+- `ghax accessibility` works over the extension bridge. It injects the vendored axe-core in 128 KB `Runtime.evaluate` chunks into the top frame and every same-process iframe, runs it from the top frame, and lists cross-origin (out-of-process) iframes in `skippedFrames` with reason `bridge: iframes not audited`. Same guarantees as on CDP: the page's own `window.axe` is saved and restored, `--tags` is validated, and a navigation or frame attach/detach during the audit exits 4. `--url` navigates like `goto`.
 
-_No changes yet._
+### Fixed
+- Bridge: a Runtime re-announce (stale context self-heal, accessibility) no longer records V8's replayed console and exception events a second time, which doubled `console` entries and `qa` consoleErrors.
+- Bridge accessibility: iframes inside open shadow roots are counted when reconciling cross-origin frames, and an unreconcilable count adds a "frame count mismatch" entry to `skippedFrames`. `--url` marks the call delivered like `goto`.
+- `ghax a11y` sends the RPC name as typed, so a new CLI keeps working against a 0.18.0 daemon. README: `qa` works over the bridge.
+
+### Changed
+- `ghax a11y` is now `ghax accessibility`; `a11y` stays as an alias. Error messages say `accessibility:` (e.g. "page changed during accessibility audit").
 
 ## [0.18.0] - 2026-12-03
 ### Added
