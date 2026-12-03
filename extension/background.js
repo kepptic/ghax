@@ -76,7 +76,7 @@ const DEFAULT_PORT = 9223;
  * walks the same window looking for a free port, so a smaller range here means
  * a daemon that bound the high end is never found.
  */
-const PORT_RANGE = 10;
+const PORT_RANGE = 40;
 const RECONNECT_BASE_MS = 500;
 const RECONNECT_MAX_MS = 8000;
 const PING_INTERVAL_MS = 15000;
@@ -1333,8 +1333,8 @@ function watchTabLoad(tabId, timeoutMs) {
 /**
  * Ensure a connection object exists for every port in the scan window and dial
  * the ones whose socket is gone. A refused localhost connect fails in ~1ms, and
- * each connection keeps its own 500ms→8s backoff, so scanning ten ports costs
- * roughly one dial per second in steady state.
+ * each connection keeps its own 500ms→8s backoff, so scanning forty ports costs
+ * roughly five dials per second in steady state.
  */
 async function ensureConnections() {
   await refreshBasePort();

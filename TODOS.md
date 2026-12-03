@@ -71,7 +71,7 @@ verifies against its stored code. The code never travels the wire.
 
 **Why:** Since the multi-agent port scan (2026-08-07, design/plan/09), the
 extension sends its `hello` — pairing token included — to whatever answers
-on any of ports 9223–9232, persistently. A rogue local process listening on
+on any of ports 9223–9262, persistently. A rogue local process listening on
 any scanned port captures the token and can impersonate the browser to a
 genuinely paired daemon. Localhost-only and opt-in, so shipped with a
 documented note (see the Security section of design/plan/09), but it

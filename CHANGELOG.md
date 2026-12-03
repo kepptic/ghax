@@ -6,6 +6,10 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The bridge now uses ports 9223-9262 (was 9223-9232). Scratch browsers from older ghax versions can sit on the old ten ports and stay open; daemons now find a free port above them, and the extension dials the whole range, so the real browser stays reachable. Reload the extension after updating. `--launch` auto-pick skips the whole new range.
+
 _No changes yet._
 
 ## [0.20.2] - 2026-12-03

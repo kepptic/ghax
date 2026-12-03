@@ -44,7 +44,7 @@ be reached.
 **One daemon per agent (unchanged). The extension becomes a multiplexer.**
 
 - The extension maintains one `BridgeConnection` per daemon, discovered by
-  dialling ports `base .. base+9` (`PORT_RANGE`, mirrored as
+  dialling ports `base .. base+39` (`PORT_RANGE`, mirrored as
   `BRIDGE_PORT_RANGE` in `src/bridge.ts`). Base is still
   `chrome.storage.local.bridgePort`, default 9223.
 - Each connection owns everything that used to be a module global: socket,
@@ -78,7 +78,7 @@ their own. It was rejected for three reasons:
    only place that knows an attachment already exists. A shared daemon does
    not remove that requirement; it just adds a second place to get it wrong.
 
-The cost of the chosen design is that the extension dials up to ten ports.
+The cost of the chosen design is that the extension dials up to forty ports.
 A refused localhost connect fails in about a millisecond, and each
 connection keeps the existing 500ms→8s backoff, so steady-state cost is
 roughly one dial per second for a browser with no daemons at all.
@@ -229,7 +229,7 @@ the browser to a genuinely paired daemon.
 What the scan changes is the cost. Before, a rogue process had to **win a
 race for 9223** against the daemon. Now `ensureConnections` dials all ten
 ports persistently, whether or not ghax is running, so squatting an unused
-port in 9223–9232 is not a race — it's a wait.
+port in 9223–9262 is not a race — it's a wait.
 
 Partially closed here: the "no `hello-ack` within 1s ⇒ assume a pre-v2
 daemon and bind" fallback now applies **only on the configured base port**.
