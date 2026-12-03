@@ -86,6 +86,10 @@ await build({
   legalComments: 'none',
   define: {
     __GHAX_BUILD__: JSON.stringify(info),
+    // Unmodified axe-core, inlined so the single-file bundle ships it.
+    __GHAX_AXE_SOURCE__: JSON.stringify(
+      readFileSync(join(repoRoot, 'vendor', 'axe-core', 'axe.min.js'), 'utf8'),
+    ),
   },
 });
 

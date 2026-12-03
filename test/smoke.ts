@@ -1637,6 +1637,31 @@ c('perf returns CWV + navigation timing shape', async () => {
   assert(data.cwv && typeof data.cwv.cls === 'number', 'cwv.cls shape');
 });
 
+c('a11y reports violations (exit 1) and passes a clean page (exit 0)', async () => {
+  const bad = '<!doctype html><html lang="en"><head><title>bad</title></head><body><main><h1>t</h1><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><input type="text" id="x"></main></body></html>';
+  const good = '<!doctype html><html lang="en"><head><title>good</title></head><body><main><h1>t</h1><label for="x">Name</label><input type="text" id="x"></main></body></html>';
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(req.url === '/bad' ? bad : good);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const r1 = await run(['a11y', '--url', `http://127.0.0.1:${port}/bad`, '--json'], { allowFailure: true });
+    assert(r1.exitCode === 1, `bad page exit ${r1.exitCode}: ${r1.stderr}`);
+    const d1 = parseJson<{ violations: Array<{ id: string; nodes: unknown[] }>; counts: { violations: number } }>(r1.stdout);
+    const ids = d1.violations.map((v) => v.id);
+    assert(ids.includes('image-alt'), `image-alt missing: ${ids}`);
+    assert(ids.includes('label'), `label missing: ${ids}`);
+    const r2 = await run(['a11y', '--url', `http://127.0.0.1:${port}/good`, '--json']);
+    const d2 = parseJson<{ violations: unknown[]; counts: { violations: number } }>(r2.stdout);
+    assert(d2.violations.length === 0 && d2.counts.violations === 0, `clean page violations: ${r2.stdout.slice(0, 300)}`);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 c('console --dedup collapses repeats with count', async () => {
   // Seed 5 identical errors + 1 unique one, then dedup. The console
   // buffer persists across smoke runs against the same daemon, so use

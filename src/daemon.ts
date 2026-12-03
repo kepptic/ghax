@@ -93,6 +93,7 @@ import { AsyncLocalStorage } from 'async_hooks';
 import * as http from 'http';
 import type { BridgeInstance } from './bridge-peers';
 import * as path from 'path';
+import { fileURLToPath } from 'url';
 import * as os from 'os';
 import * as crypto from 'crypto';
 import type { AddressInfo } from 'net';
@@ -4726,6 +4727,88 @@ register('profile', async (ctx, _args, opts) => {
   const reportPath = `${base}.json`;
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
   return { reportPath, ...report };
+});
+
+// ─── a11y — axe-core accessibility audit ───────────────────────
+//
+// Injects the vendored, unmodified axe-core (vendor/axe-core/axe.min.js,
+// pinned v4.14.1) into the active page and runs it. The ~0.65 MB source is
+// shipped in 128 KB chunks through page.evaluate so a transport with a
+// message size cap (the bridge) never sees one huge payload.
+// Output is slimmed: passes/inapplicable are dropped, nodes capped at 10 per
+// rule. `failed` is true only for serious/critical violations; the Rust CLI
+// maps it to exit code 2. `incomplete` means "needs review", never fails.
+
+const A11Y_DEFAULT_TAGS = ['wcag2a', 'wcag2aa', 'wcag22aa'];
+const A11Y_MAX_NODES = 10;
+const A11Y_CHUNK = 128 * 1024;
+
+function axeSource(): string {
+  if (typeof __GHAX_AXE_SOURCE__ !== 'undefined') return __GHAX_AXE_SOURCE__;
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  for (const rel of ['../vendor/axe-core/axe.min.js', '../../vendor/axe-core/axe.min.js']) {
+    const p = path.join(here, rel);
+    if (fs.existsSync(p)) return fs.readFileSync(p, 'utf8');
+  }
+  throw new DaemonError('a11y: axe-core source not found (vendor/axe-core/axe.min.js). Rebuild with npm run build.', 4);
+}
+
+interface A11yNode { target: unknown; html?: string; failureSummary?: string }
+interface A11yRule { id: string; impact?: string | null; help: string; helpUrl: string; nodes: A11yNode[] }
+
+function slimAxeRules(rules: A11yRule[]) {
+  return rules.map((r) => ({
+    id: r.id,
+    impact: r.impact ?? null,
+    help: r.help,
+    helpUrl: r.helpUrl,
+    nodeCount: r.nodes.length,
+    nodes: r.nodes.slice(0, A11Y_MAX_NODES).map((n) => ({
+      target: n.target,
+      html: (n.html ?? '').slice(0, 200),
+      failureSummary: n.failureSummary ?? '',
+    })),
+  }));
+}
+
+register('a11y', async (ctx, _args, opts) => {
+  const tags = typeof opts.tags === 'string' && opts.tags.trim()
+    ? opts.tags.split(',').map((t) => t.trim()).filter(Boolean)
+    : A11Y_DEFAULT_TAGS;
+  const page = await activePage(ctx);
+  if (typeof opts.url === 'string' && opts.url) {
+    await page.goto(opts.url, { waitUntil: 'load' });
+  }
+  const has = await page.evaluate(() => typeof (window as any).axe !== 'undefined');
+  if (!has) {
+    const src = axeSource();
+    await page.evaluate(() => { (window as any).__ghaxAxeBuf = []; });
+    for (let i = 0; i < src.length; i += A11Y_CHUNK) {
+      await page.evaluate((c: string) => { (window as any).__ghaxAxeBuf.push(c); }, src.slice(i, i + A11Y_CHUNK));
+    }
+    await page.evaluate(() => {
+      const w = window as any;
+      const code = w.__ghaxAxeBuf.join('');
+      delete w.__ghaxAxeBuf;
+      // Intentional: axe-core is vendored, unmodified, and reassembled from chunks.
+      // oxlint-disable-next-line no-eval
+      (0, eval)(code);
+    });
+  }
+  const raw = await page.evaluate(async (runTags: string[]) => {
+    const r = await (window as any).axe.run(document, { runOnly: { type: 'tag', values: runTags } });
+    return { url: location.href, violations: r.violations, incomplete: r.incomplete };
+  }, tags) as { url: string; violations: A11yRule[]; incomplete: A11yRule[] };
+  const violations = slimAxeRules(raw.violations);
+  const incomplete = slimAxeRules(raw.incomplete);
+  return {
+    url: raw.url,
+    tags,
+    violations,
+    incomplete,
+    counts: { violations: violations.length, incomplete: incomplete.length },
+    failed: violations.some((v) => v.impact === 'serious' || v.impact === 'critical'),
+  };
 });
 
 // ─── perf — Core Web Vitals + navigation timing ────────────────

@@ -333,6 +333,21 @@ fn dispatch_inner(cfg: &Config, verb: &str, rest: &[String]) -> Result<i32> {
             simple(cfg, "tab", parsed)
         }
 
+        // Exit 1 (EXIT_ASSERT; 2 means not attached) when the daemon reports a serious/critical violation.
+        "a11y" => {
+            let parsed = args::parse(rest);
+            let port = state::require_daemon(cfg)?;
+            let data = rpc::call(
+                port,
+                "a11y",
+                parsed.positional_value(),
+                parsed.opts_without_json(),
+            )?;
+            output::print(&data, parsed.json());
+            let failed = data.get("failed").and_then(Value::as_bool).unwrap_or(false);
+            Ok(if failed { EXIT_ASSERT } else { EXIT_OK })
+        }
+
         "find" | "goto" | "try" | "xpath" | "box" | "hit" | "click" | "press" | "type" | "html"
         | "wait" | "viewport" | "responsive" | "diff" | "storage" | "perf" | "profile" => {
             let parsed = args::parse(rest);
