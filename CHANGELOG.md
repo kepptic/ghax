@@ -5,6 +5,10 @@ All notable changes to ghax are tracked here.
 Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+_No changes yet._
+
+## [0.19.0] - 2026-12-03
 ### Added
 - `ghax qa --accessibility [--tags ...]` runs the accessibility audit on every crawled page. Each page in the report gets `accessibility: {violations: {critical, serious, moderate, minor, unknown}, topRules, incomplete, failed}`. With the flag set, qa exits 1 when any page has a serious or critical violation (navigation or audit errors still exit 4); a bad `--tags` value stops the run with a usage error (exit 2). Each page also lists `skippedFrames`, the stderr line shows "N frames not audited", and a page whose audit errors gets zeroed `violations` keys plus `error` and is not counted in `urlsOk`.
 - `ghax accessibility` works over the extension bridge. It injects the vendored axe-core in 128 KB `Runtime.evaluate` chunks into the top frame and every same-process iframe, runs it from the top frame, and lists cross-origin (out-of-process) iframes in `skippedFrames` with reason `bridge: iframes not audited`. Same guarantees as on CDP: the page's own `window.axe` is saved and restored, `--tags` is validated, and a navigation or frame attach/detach during the audit exits 4. `--url` navigates like `goto`.
@@ -1980,7 +1984,8 @@ triples (macOS x64/ARM, Linux x64/ARM, Windows x64).
 - `--json` flag on every command for machine-readable output.
 - `bun build --compile` single-binary CLI + Node ESM daemon bundle.
 
-[Unreleased]: https://github.com/kepptic/ghax/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/kepptic/ghax/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/kepptic/ghax/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/kepptic/ghax/compare/v0.17.7...v0.18.0
 [0.17.7]: https://github.com/kepptic/ghax/compare/v0.17.6...v0.17.7
 [0.17.6]: https://github.com/kepptic/ghax/compare/v0.17.5...v0.17.6
