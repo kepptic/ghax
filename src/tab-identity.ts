@@ -125,8 +125,8 @@ export function cwdLabel(raw: string): string {
   return sanitizeLabel(trimmed.split(/[\\/]/).pop() || trimmed);
 }
 
-export function sanitizeLabel(raw: string): string {
-  return Array.from(raw.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim()).slice(0, 40).join('').trim();
+export function sanitizeLabel(raw: string, max = 40): string {
+  return Array.from(raw.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim()).slice(0, max).join('').trim();
 }
 
 function idPrefix(instanceId: string, len: number): string {

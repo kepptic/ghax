@@ -1378,6 +1378,111 @@ async function main(): Promise<void> {
     assert(reg.decide('firefox', 9223).selection.code === 'BRIDGE_NO_CANDIDATE', 'no match refuses');
   });
 
+  await test('--browser / bridge use match by profile name (pure)', async () => {
+    const names: Record<string, string> = { 'aaaaaa-1': 'KEPPTIC', 'bbbbbb-2': 'Kepptic', 'cccccc-3': 'DAG Tech' };
+    const brands: Record<string, string> = { 'aaaaaa-1': 'edge', 'bbbbbb-2': 'chrome', 'cccccc-3': 'edge' };
+    const reg = new PeerRegistry(() => {}, (id) => names[id] ?? '');
+    const fakeWs = () => ({ readyState: WebSocket.OPEN, close() {} }) as unknown as WebSocket;
+    for (const id of Object.keys(names)) reg.upsertFromHello({ instanceId: id, browser: brands[id], extensionId: 'a'.repeat(32) }, fakeWs());
+    const one = reg.decide('dag tech', 9223);
+    assert(one.winners.length === 1 && one.winners[0].instanceId === 'cccccc-3', 'profile name, case-insensitive');
+    assert(reg.decide('dag', 9223).selection.code === 'BRIDGE_NO_CANDIDATE', 'partial name is no match');
+    const amb = reg.decide('kepptic', 9223);
+    assert(amb.selection.code === 'BRIDGE_AMBIGUOUS' && amb.winners.length === 0, 'two browsers share the name: refused');
+    assert(amb.selection.message!.includes('edge:KEPPTIC') && amb.selection.message!.includes('chrome:Kepptic'), amb.selection.message!);
+    assert(reg.decide('edge:KEPPTIC', 9223).winners[0]?.instanceId === 'aaaaaa-1', 'edge:KEPPTIC resolves');
+    assert(reg.decide('CHROME:kepptic', 9223).winners[0]?.instanceId === 'bbbbbb-2', 'chrome:kepptic resolves');
+    assert(reg.decide('chrome:DAG Tech', 9223).selection.code === 'BRIDGE_NO_CANDIDATE', 'wrong brand prefix: no match');
+    assert(reg.match('kepptic').length === 2 && reg.match('edge:kepptic').length === 1, 'bridge use shares the rule');
+    // A popup label overrides the browser's own name.
+    reg.upsertFromHello({ instanceId: 'cccccc-3', browser: 'edge', label: 'Ops', extensionId: 'a'.repeat(32) }, fakeWs());
+    assert(reg.decide('ops', 9223).winners.length === 1, 'label matches');
+    assert(reg.decide('dag tech', 9223).winners[0]?.instanceId === 'cccccc-3', 'label is additive: profile name still matches');
+  });
+
+  const fakeOpen = () => ({ readyState: WebSocket.OPEN, close() {} }) as unknown as WebSocket;
+  const EXT = 'a'.repeat(32);
+
+  await test('label text is never parsed as a selector: Chrome labelled edge:Ops is not Edge', async () => {
+    const reg = new PeerRegistry(() => {}, () => '');
+    reg.upsertFromHello({ instanceId: 'chrome-1', browser: 'chrome', label: 'edge:Ops', extensionId: EXT }, fakeOpen());
+    reg.upsertFromHello({ instanceId: 'edge-1', browser: 'edge', label: 'Ops', extensionId: EXT }, fakeOpen());
+    const r = reg.decide('edge:Ops', 9223);
+    assert(r.winners.length === 1 && r.winners[0].instanceId === 'edge-1', 'only the real Edge peer matches edge:Ops');
+    assert(!PeerRegistry.nameMatches(reg.get('chrome-1')!, 'edge:Ops'), 'chrome peer never matches edge:Ops');
+    assert(PeerRegistry.nameMatches(reg.get('chrome-1')!, 'chrome:edge:Ops'), 'brand-qualified full label still works');
+  });
+
+  await test('pending profile lookup refuses instead of picking the resolved peer', async () => {
+    let release: (n: string) => void = () => {};
+    const slow = new Promise<string>((res) => { release = res; });
+    const reg = new PeerRegistry(() => {}, (id) => (id === 'slow-1' ? slow : 'Work'));
+    reg.upsertFromHello({ instanceId: 'fast-1', browser: 'edge', extensionId: EXT }, fakeOpen());
+    reg.upsertFromHello({ instanceId: 'slow-1', browser: 'edge', extensionId: EXT }, fakeOpen());
+    const r = reg.decide('work', 9223);
+    assert(r.winners.length === 0 && /profile lookup pending for edge/.test(r.selection.message!) && /retry/.test(r.selection.message!), r.selection.message!);
+    release('Work');
+    await reg.profileLookupsSettled();
+    const after = reg.decide('work', 9223);
+    assert(after.selection.code === 'BRIDGE_AMBIGUOUS', `resolved: both match, ambiguous (${after.selection.code})`);
+    // A brand that cannot match is not held up by the pending peer.
+    const r2 = new PeerRegistry(() => {}, (id) => (id === 'slow-1' ? new Promise<string>(() => {}) : ''));
+    r2.upsertFromHello({ instanceId: 'c-1', browser: 'chrome', extensionId: EXT }, fakeOpen());
+    r2.upsertFromHello({ instanceId: 'slow-1', browser: 'edge', extensionId: EXT }, fakeOpen());
+    assert(r2.pendingFor('chrome:work').length === 0, 'a brand-qualified selector ignores a pending peer of another brand');
+    assert(r2.decide('chrome', 9223).winners.length === 0, 'a bare name could still be that pending peer profile: refuse');
+  });
+
+  await test('a popup label that is cleared on reconnect stops matching', async () => {
+    const reg = new PeerRegistry(() => {}, () => 'Browser Name');
+    reg.upsertFromHello({ instanceId: 'e-1', browser: 'edge', label: 'Ops', extensionId: EXT }, fakeOpen());
+    assert(reg.decide('ops', 9223).winners.length === 1, 'label matches');
+    reg.upsertFromHello({ instanceId: 'e-1', browser: 'edge', extensionId: EXT }, fakeOpen());
+    assert(reg.decide('ops', 9223).selection.code === 'BRIDGE_NO_CANDIDATE', 'cleared label no longer matches');
+    assert(reg.decide('browser name', 9223).winners.length === 1, 'profile name still matches');
+  });
+
+  await test('profile names match in full beyond 40 chars; a 40-char prefix does not', async () => {
+    const long = 'Quarterly Finance Operations Team Workspace Profile';
+    assert(long.length > 41, 'fixture is long');
+    const reg = new PeerRegistry(() => {}, () => long);
+    reg.upsertFromHello({ instanceId: 'e-1', browser: 'edge', extensionId: EXT }, fakeOpen());
+    assert(reg.decide(long, 9223).winners.length === 1, 'full name matches');
+    assert(reg.decide(long.slice(0, 40), 9223).selection.code === 'BRIDGE_NO_CANDIDATE', 'truncated prefix rejected');
+    assert(reg.get('e-1')!.profile.length <= 40, 'display name stays truncated');
+  });
+
+  await test('Ops/OPS in one brand has no unique selector; every suggestion resolves uniquely', async () => {
+    const names: Record<string, string> = { 'e-1': 'Ops', 'e-2': 'OPS', 'c-1': 'Ops' };
+    const brands: Record<string, string> = { 'e-1': 'edge', 'e-2': 'edge', 'c-1': 'chrome' };
+    const reg = new PeerRegistry(() => {}, (id) => names[id]);
+    for (const id of Object.keys(names)) reg.upsertFromHello({ instanceId: id, browser: brands[id], extensionId: EXT }, fakeOpen());
+    const r = reg.decide('edge', 9223);
+    assert(r.selection.code === 'BRIDGE_AMBIGUOUS', 'two edges');
+    assert(/no unique selector: set a popup label in one browser/.test(r.selection.message!), r.selection.message!);
+    assert(reg.suggestFor(reg.get('e-1')!) === null && reg.suggestFor(reg.get('e-2')!) === null, 'no suggestion for either Edge');
+    const form = reg.suggestFor(reg.get('c-1')!);
+    assert(form !== null && reg.all().filter((p) => PeerRegistry.nameMatches(p, form)).length === 1, `chrome suggestion unique: ${form}`);
+    // Unnamed peers: nothing to suggest but a bare brand when it is unique.
+    const bare = new PeerRegistry(() => {});
+    bare.upsertFromHello({ instanceId: 'u-1', browser: 'edge' }, fakeOpen());
+    bare.upsertFromHello({ instanceId: 'u-2', browser: 'edge' }, fakeOpen());
+    assert(bare.suggestFor(bare.get('u-1')!) === null, 'unnamed twin Edge peers: no unique selector');
+  });
+
+  await test('bridge use with an unknown name fails with BRIDGE_NO_CANDIDATE', async () => {
+    const base = reserveBase();
+    const b = await Bridge.create(base, () => undefined, { graceMs: GRACE_MS, livenessMs: LIVENESS_MS, settleMs: SETTLE_MS });
+    try {
+      let err: any = null;
+      try { await b.use('nobody-by-this-name'); } catch (e) { err = e; }
+      assert(err && err.code === 'BRIDGE_NO_CANDIDATE' && err.message.startsWith('BRIDGE_NO_CANDIDATE:'), `got ${err?.code} ${err?.message}`);
+    } finally {
+      b.close();
+      await sleep(20);
+    }
+  });
+
   await test('PeerRegistry.match returns both on an ambiguous label (pure)', async () => {
     const reg = new PeerRegistry(() => {});
     const fakeWs = () => ({ readyState: WebSocket.OPEN, close() {} }) as unknown as WebSocket;

@@ -5,7 +5,7 @@ pub const HELP: &str = r#"ghax — attach to your real Chrome/Edge via CDP and d
 
 Connection:
   attach [--port <n>] [--browser edge|chrome|chromium|brave|arc] [--launch]
-  attach --extension [--control-active] [--browser <bind-filter>] [--pair[=code]]
+  attach --extension [--control-active] [--browser <browser|label|profile|brand:profile>] [--pair[=code]]
                                   # drive your REAL session via the bridge ext;
                                   #   --pair requires a code typed into the popup
                                   #   Waits GHAX_BRIDGE_SETTLE_MS (1500) after the
@@ -46,7 +46,7 @@ Bridge (after attach --extension):
   bridge instances                    # connected browsers, bound + parked
   bridge profiles [--ext-path <dir>]  # browser profiles with the ghax extension installed,
                                       # open window or not (macOS; no daemon needed)
-  bridge use <instance-id|browser|label>
+  bridge use <instance-id|browser|label|profile|brand:profile>
                                       # bind a different browser
   bridge reload [--timeout <ms>] [--force]
                                       # reload the extension, no click needed

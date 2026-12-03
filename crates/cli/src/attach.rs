@@ -1927,10 +1927,26 @@ fn selection_failure(body: &serde_json::Value) -> Option<String> {
             } else {
                 ""
             };
+            let name = match i.get("profile").and_then(|v| v.as_str()) {
+                Some(p) if !p.is_empty() => p.to_string(),
+                _ => text(i, "label"),
+            };
+            let pick = match i.get("suggest").and_then(|v| v.as_str()) {
+                Some(s) if state == "ambiguous" && !s.is_empty() => {
+                    // Quote forms with whitespace so they paste into a shell as one arg.
+                    if s.chars().any(char::is_whitespace) {
+                        format!("  → --browser '{s}'")
+                    } else {
+                        format!("  → --browser {s}")
+                    }
+                }
+                _ if state == "ambiguous" => "  → no unique selector".to_string(),
+                _ => String::new(),
+            };
             format!(
-                "  {} · {} · {} · :{port}{gone}",
+                "  {} · {} · {} · :{port}{gone}{pick}",
                 text(i, "browser"),
-                text(i, "label"),
+                name,
                 text(i, "instanceId")
             )
         })
@@ -1940,10 +1956,19 @@ fn selection_failure(body: &serde_json::Value) -> Option<String> {
     } else {
         rows.join("\n")
     };
+    // A pending profile lookup is a retry, not a missing browser: the daemon's
+    // own message says which peer, and the "waited" tail below would mislead.
+    if let Some(m) = sel
+        .get("message")
+        .and_then(|v| v.as_str())
+        .filter(|m| state != "ambiguous" && m.contains("profile lookup pending"))
+    {
+        return Some(m.to_string());
+    }
     Some(if state == "ambiguous" {
         let head = match filter {
             Some(f) => format!(
-                "BRIDGE_AMBIGUOUS: {} browsers match --browser {f}; give each a distinct label in the ghax bridge popup:",
+                "BRIDGE_AMBIGUOUS: {} browsers match --browser {f}; pick one with the --browser form shown (rows marked no unique selector need a popup label set in one browser):",
                 rows.len()
             ),
             None => format!(
@@ -1952,8 +1977,8 @@ fn selection_failure(body: &serde_json::Value) -> Option<String> {
             ),
         };
         format!(
-            "{head}\n{list}\n  Fix: `ghax detach && ghax attach --extension --browser <browser|label>`, \
-             or keep this daemon and run `ghax bridge use <instanceId|browser|label>`."
+            "{head}\n{list}\n  Fix: `ghax detach && ghax attach --extension --browser <browser|profile|brand:profile>`, \
+             or keep this daemon and run `ghax bridge use <instanceId|browser|profile|brand:profile>`."
         )
     } else {
         let head = match filter {

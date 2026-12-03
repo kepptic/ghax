@@ -44,6 +44,10 @@ export interface BridgeCandidate {
   instanceId: string;
   browser: string;
   label: string;
+  /** Popup label, else the browser's own profile name; '' when unknown. */
+  profile: string;
+  /** Exact `--browser` / `bridge use` form that names only this instance. */
+  suggest: string;
   /** The bridge port the instance reached — this daemon's. */
   port: number;
   connected: boolean;
@@ -88,6 +92,11 @@ export interface BridgeInstance {
   replacedCount: number;
 }
 
+/** Cap for the untruncated names used in matching; display copies stay at 40. */
+const FULL_NAME_MAX = 256;
+
+const KNOWN_BRANDS = new Set(['edge', 'chrome', 'chromium', 'brave', 'arc', 'vivaldi', 'opera']);
+
 export type ProfileSource = 'label' | 'browser' | 'none';
 
 export interface Peer {
@@ -96,6 +105,10 @@ export interface Peer {
   label: string;
   profile: string;
   profileSource: ProfileSource;
+  /** Full popup label (display `label`/`profile` are cut to 40 chars); '' when none. Used for matching. */
+  labelledFull: string;
+  /** Full browser-side profile name (lookup result); '' until known. Used for matching. */
+  autoFull: string;
   /** chrome.runtime.id from hello; '' from extensions predating it. */
   extensionId: string;
   brandVersion: string;
@@ -127,7 +140,7 @@ export class PeerRegistry {
   private peers = new Map<string, Peer>();
   private socketPeer = new WeakMap<WebSocket, Peer>();
   private legacySeq = 0;
-  private pendingLookups = new Set<Promise<void>>();
+  private pendingLookups = new Map<string, Promise<void>>();
 
   constructor(
     private readonly log: (msg: string) => void,
@@ -157,12 +170,70 @@ export class PeerRegistry {
     return `${p.browser || 'browser'}·${this.shortId(p.instanceId)}${label}`;
   }
 
+  /**
+   * The one selector rule behind `--browser` and `bridge use`. Case-insensitive,
+   * exact. Parsed once: a `brand:` prefix naming a known browser brand makes
+   * the selector brand-qualified, and then the peer's REAL brand must equal it
+   * and the rest must equal its popup label OR its browser profile name. Anything
+   * else is a bare selector: the brand itself, a label, or a profile name. A
+   * label's own text is never parsed as a selector, so a Chrome peer labelled
+   * `edge:Ops` is not an Edge peer.
+   */
+  static nameMatches(p: Peer, selector: string): boolean {
+    const want = selector.trim().toLowerCase();
+    if (!want) return false;
+    const names = [p.labelledFull, p.autoFull].filter((n) => n !== '').map((n) => n.toLowerCase());
+    const q = PeerRegistry.parseSelector(want);
+    if (q.brand !== null) return p.browser.toLowerCase() === q.brand && q.name !== '' && names.includes(q.name);
+    return p.browser.toLowerCase() === want || names.includes(want);
+  }
+
+  private static parseSelector(want: string): { brand: string | null; name: string } {
+    const colon = want.indexOf(':');
+    if (colon > 0) {
+      const brand = want.slice(0, colon).trim();
+      if (KNOWN_BRANDS.has(brand)) return { brand, name: want.slice(colon + 1).trim() };
+    }
+    return { brand: null, name: want };
+  }
+
+  /**
+   * A form `--browser` accepts that resolves to this peer alone among the
+   * connected ones (checked with nameMatches), or null when none exists, e.g.
+   * two Edge profiles named `Ops` and `OPS`, or unnamed peers.
+   */
+  suggestFor(p: Peer): string | null {
+    const brand = p.browser.toLowerCase();
+    const open = this.all().filter((q) => q.ws?.readyState === WebSocket.OPEN);
+    const forms: string[] = [];
+    for (const n of [p.labelledFull, p.autoFull]) if (n && brand) forms.push(`${brand}:${n}`);
+    for (const n of [p.labelledFull, p.autoFull]) if (n) forms.push(n);
+    if (brand) forms.push(brand);
+    for (const f of forms) {
+      const hit = open.filter((q) => PeerRegistry.nameMatches(q, f));
+      if (hit.length === 1 && hit[0] === p) return f;
+    }
+    return null;
+  }
+
+  /** Connected peers whose profile lookup is still running and that the selector could still name. */
+  pendingFor(selector: string | null): Peer[] {
+    if (!selector || selector === BIND_ALL) return [];
+    const q = PeerRegistry.parseSelector(selector.trim().toLowerCase());
+    return this.all().filter(
+      (p) => this.pendingLookups.has(p.instanceId)
+        && p.ws?.readyState === WebSocket.OPEN
+        && !PeerRegistry.nameMatches(p, selector)
+        && (q.brand === null || q.brand === p.browser.toLowerCase()),
+    );
+  }
+
+  hasPendingLookups(): boolean {
+    return this.pendingLookups.size > 0;
+  }
+
   matchesFilter(p: Peer, filter: string | null): boolean {
-    return !filter
-      || filter === BIND_ALL
-      || p.browser.toLowerCase() === filter
-      || p.label.toLowerCase() === filter
-      || (p.profile !== '' && p.profile.toLowerCase() === filter);
+    return !filter || filter === BIND_ALL || PeerRegistry.nameMatches(p, filter);
   }
 
   /**
@@ -174,18 +245,28 @@ export class PeerRegistry {
    */
   decide(filter: string | null, port: number): { selection: BridgeSelection; winners: Peer[] } {
     const seen = this.all();
+    const pending = this.pendingFor(filter);
     const instances: BridgeCandidate[] = seen.map((p) => ({
       instanceId: p.instanceId,
       browser: p.browser,
       label: p.label,
+      profile: p.profile,
+      suggest: this.suggestFor(p) ?? '',
       port,
       connected: p.ws?.readyState === WebSocket.OPEN,
       matches: this.matchesFilter(p, filter),
     }));
     const candidates = seen.filter((p) => p.ws?.readyState === WebSocket.OPEN && this.matchesFilter(p, filter));
-    const list = instances.map((i) => `${i.browser || '?'} · ${i.label || '-'} · ${i.instanceId} · :${i.port}`).join('; ');
+    const list = instances.map((i) => `${i.browser || '?'} · ${i.profile || i.label || '-'} · ${i.instanceId} · :${i.port}`).join('; ');
     // `all` asked for every candidate by name, so several is the answer, not
     // an ambiguity. Zero still refuses below.
+    if (pending.length > 0) {
+      const message = `BRIDGE_NO_CANDIDATE: profile lookup pending for ${pending.map((p) => this.describePeer(p)).join(', ')}, retry (--browser ${filter}; seen: ${list || 'none'})`;
+      return {
+        selection: { state: 'no-candidate', code: 'BRIDGE_NO_CANDIDATE', message, filter, instances },
+        winners: [],
+      };
+    }
     if (candidates.length === 1 || (filter === BIND_ALL && candidates.length > 1)) {
       return { selection: { state: 'bound', filter, instances }, winners: candidates };
     }
@@ -198,8 +279,15 @@ export class PeerRegistry {
         winners: [],
       };
     }
+    const forms = candidates.map((p) => this.suggestFor(p));
+    const picks = forms.filter((f): f is string => f !== null).map((f) => `--browser ${/\s/.test(f) ? `"${f}"` : f}`);
+    const pickHow = picks.length === 0
+      ? 'no unique selector: set a popup label in one browser'
+      : picks.length < forms.length
+        ? `${picks.join(' | ')}; the others have no unique selector, set a popup label in one browser`
+        : `pick one with ${picks.join(' | ')}`;
     const why = filter
-      ? `${candidates.length} browsers match --browser ${filter}; give each a distinct label in the extension popup`
+      ? `${candidates.length} browsers match --browser ${filter}; ${pickHow}`
       : `${candidates.length} browsers connected and no --browser to pick one`;
     const message = `BRIDGE_AMBIGUOUS: ${why} (${list}). Nothing is bound until \`ghax bridge use <id|browser|label>\``;
     return {
@@ -216,9 +304,7 @@ export class PeerRegistry {
     const want = selector.trim().toLowerCase();
     return this.all().filter(
       (p) => p.instanceId.toLowerCase().startsWith(want)
-        || p.browser.toLowerCase() === want
-        || p.label.toLowerCase() === want
-        || (p.profile !== '' && p.profile.toLowerCase() === want)
+        || PeerRegistry.nameMatches(p, want)
         // The tab-id prefix, so a refusal's `ghax bridge use <alias>` works.
         || this.aliasOf(p.instanceId) === want,
     );
@@ -275,8 +361,8 @@ export class PeerRegistry {
   private trackLookup(instanceId: string, lookup: Promise<string>): void {
     const done: Promise<void> = lookup
       .then((name) => this.applyAutoProfile(instanceId, name), () => undefined)
-      .finally(() => this.pendingLookups.delete(done));
-    this.pendingLookups.add(done);
+      .finally(() => { if (this.pendingLookups.get(instanceId) === done) this.pendingLookups.delete(instanceId); });
+    this.pendingLookups.set(instanceId, done);
   }
 
   /**
@@ -286,15 +372,18 @@ export class PeerRegistry {
    */
   private applyAutoProfile(instanceId: string, raw: string): void {
     const peer = this.peers.get(instanceId);
+    const full = sanitizeLabel(raw, FULL_NAME_MAX);
+    if (!peer || !full) return;
+    peer.autoFull = full;
     const name = sanitizeLabel(raw);
-    if (!peer || !name || peer.profileSource === 'label' || peer.profile === name) return;
+    if (peer.profileSource === 'label' || peer.profile === name) return;
     peer.profile = name;
     peer.profileSource = 'browser';
   }
 
   /** Resolves once every profile scan started so far has been applied. Tests. */
   async profileLookupsSettled(): Promise<void> {
-    while (this.pendingLookups.size > 0) await Promise.all(this.pendingLookups);
+    while (this.pendingLookups.size > 0) await Promise.all(this.pendingLookups.values());
   }
 
   /** browser / profile / alias of one instance, for tab listings. */
@@ -328,18 +417,19 @@ export class PeerRegistry {
     // `profile` is the tab-identity name for the same popup field; extensions
     // predating it send only `label`, which carries the same value.
     const extensionId = typeof msg.extensionId === 'string' && /^[a-p]{32}$/.test(msg.extensionId) ? msg.extensionId : '';
-    const labelled = typeof msg.profile === 'string' ? sanitizeLabel(msg.profile) : label;
-    // No popup label: the browser's own name for the profile, when exactly
-    // one profile on disk holds this instance's storage. A label always wins.
-    // Only a cached answer is used here; a scan runs off the hello path.
-    let auto = '';
-    if (!labelled && !legacy && extensionId) {
+    const labelledRaw = typeof msg.profile === 'string' ? msg.profile : typeof msg.label === 'string' ? msg.label : '';
+    const labelled = sanitizeLabel(labelledRaw);
+    const labelledFull = sanitizeLabel(labelledRaw, FULL_NAME_MAX);
+    // The browser's own name for the profile, when exactly one profile on disk
+    // holds this instance's storage. It stays a selector alongside a popup
+    // label; the label only wins the displayed name. Only a cached answer is
+    // used here; a scan runs off the hello path.
+    let autoFull = '';
+    if (!legacy && extensionId) {
       const found = this.lookupProfile(instanceId, browser, extensionId);
-      if (typeof found === 'string') auto = sanitizeLabel(found);
+      if (typeof found === 'string') autoFull = sanitizeLabel(found, FULL_NAME_MAX);
       else this.trackLookup(instanceId, found);
     }
-    const profile = labelled || auto;
-    const profileSource: ProfileSource = labelled ? 'label' : auto ? 'browser' : 'none';
     const sessionNonce = typeof msg.sessionNonce === 'string' ? msg.sessionNonce.slice(0, 64) : '';
     const brandVersion = typeof msg.brandVersion === 'string' ? msg.brandVersion : '';
     const version = typeof msg.version === 'string' ? msg.version : '?';
@@ -351,7 +441,7 @@ export class PeerRegistry {
     let peer = this.peers.get(instanceId);
     if (!peer) {
       peer = {
-        instanceId, browser, label, profile, profileSource, extensionId, brandVersion, version, gitSha, buildDate,
+        instanceId, browser, label: '', profile: '', profileSource: 'none', labelledFull: '', autoFull: '', extensionId, brandVersion, version, gitSha, buildDate,
         ws: null, role: 'parked',
         lastHelloAt: 0, lastFrameAt: Date.now(),
         helloCount: 0, replacedCount: 0, controlledTabId: null,
@@ -364,7 +454,13 @@ export class PeerRegistry {
     // listing of it must drop it.
     const restarted = peer.helloCount > 0 && (!sessionNonce || peer.sessionNonce !== sessionNonce);
     peer.sessionNonce = sessionNonce;
-    if (profile && profile !== peer.profile) peer.pinnedAlias = null;
+    if (autoFull) peer.autoFull = autoFull;
+    // A reconnect replaces the label outright: a cleared one stops matching.
+    peer.label = label;
+    peer.labelledFull = labelledFull;
+    const profile = labelled || sanitizeLabel(peer.autoFull);
+    const profileSource: ProfileSource = labelled ? 'label' : profile ? 'browser' : 'none';
+    if (profile !== peer.profile) peer.pinnedAlias = null;
     if (peer.ws && peer.ws !== ws) {
       // Same instance, new socket — its old one is stale (respawn raced the
       // close). Drop the old quietly; this is NOT a rival.
@@ -375,9 +471,8 @@ export class PeerRegistry {
     }
     peer.ws = ws;
     peer.browser = browser || peer.browser;
-    peer.label = label || peer.label;
-    peer.profile = profile || peer.profile;
-    if (profile) peer.profileSource = profileSource;
+    peer.profile = profile;
+    peer.profileSource = profileSource;
     peer.extensionId = extensionId || peer.extensionId;
     peer.brandVersion = brandVersion || peer.brandVersion;
     peer.version = version;

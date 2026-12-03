@@ -207,7 +207,7 @@ ghax bridge profiles               # profiles with the extension installed, open
 
 ```bash
 ghax bridge instances                    # who's connected, who's driving
-ghax bridge use chrome                   # rebind (by id, browser, or label)
+ghax bridge use chrome                   # rebind (by id, browser, label, or profile name)
 ghax tabs --browser chrome               # peek at a parked browser's tabs
 ghax attach --extension --browser edge   # only Edge may bind; others park
 ```
@@ -220,7 +220,9 @@ ghax: BRIDGE_AMBIGUOUS: 2 browsers connected and no --browser picks one:
   chrome · - · 9c8d7e10-... · :9223
 ```
 
-Re-run with `--browser edge` (or a label), or keep the daemon and pick with `ghax bridge use <id|browser|label>`. Two profiles of the same brand need distinct labels in the extension popup.
+`--browser` and `bridge use` also match the browser's own profile name (the names `ghax bridge profiles` prints, e.g. `--browser "DAG Tech"`), case-insensitive and exact. A popup label is an additional alias: a browser matches by its label or its profile name. When two browsers share a name (Edge `KEPPTIC`, Chrome `Kepptic`), nothing binds and the error lists a form that picks each one: `--browser edge:KEPPTIC` or `--browser chrome:Kepptic`. If no form is unique (two Edge profiles `Ops` and `OPS`), it says `no unique selector: set a popup label in one browser`.
+
+Re-run with `--browser edge` (or a label or profile name), or keep the daemon and pick with `ghax bridge use <id|browser|profile|brand:profile>`.
 
 **Driving several browsers at once.** `ghax attach --extension --browser all` (or `GHAX_BRIDGE_BROWSER=all`) binds every connected browser instead of parking all but one. One bound browser is **active**: it is the one `snapshot`, `click`, `eval` and the rest act on, and `ghax bridge instances` marks it (`*` active, `+` bound, blank parked). Then:
 
