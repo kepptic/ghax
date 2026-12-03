@@ -5,6 +5,10 @@ All notable changes to ghax are tracked here.
 Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+_No changes yet._
+
+## [0.17.7] - 2026-12-03
 ### Fixed
 - Bump `ws` to 8.23.1 for GHSA-37g9-w4hg-h9qr (memory exhaustion via unbounded pong replies). `npm audit` in CI was failing on it.
 - Bump `url` to 2.5.9 (stack overflow in `Url::origin()` on nested `blob:` URLs) and `pin-project-lite` to 0.2.19 (0.2.17 was yanked). cargo-deny was failing on both.
@@ -1963,7 +1967,8 @@ triples (macOS x64/ARM, Linux x64/ARM, Windows x64).
 - `--json` flag on every command for machine-readable output.
 - `bun build --compile` single-binary CLI + Node ESM daemon bundle.
 
-[Unreleased]: https://github.com/kepptic/ghax/compare/v0.17.6...HEAD
+[Unreleased]: https://github.com/kepptic/ghax/compare/v0.17.7...HEAD
+[0.17.7]: https://github.com/kepptic/ghax/compare/v0.17.6...v0.17.7
 [0.17.6]: https://github.com/kepptic/ghax/compare/v0.17.5...v0.17.6
 [0.17.5]: https://github.com/kepptic/ghax/compare/v0.17.4...v0.17.5
 [0.17.4]: https://github.com/kepptic/ghax/compare/v0.17.3...v0.17.4
