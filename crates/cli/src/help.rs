@@ -304,7 +304,7 @@ Orchestrated:
      [--annotate] [--gif <out.gif>]
      [--accessibility [--tags a,b]]    # per-page axe-core summary; exit 1 on serious/critical
   profile [--duration sec] [--heap] [--extension <ext-id>]
-  accessibility [--tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa] [--url <u>] [--json]  # axe-core audit, CDP only (not over the bridge); exit 1 on serious/critical; alias: a11y
+  accessibility [--tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa] [--url <u>] [--json]  # axe-core audit; exit 1 on serious/critical; alias: a11y
   perf [--wait <ms>]                  # Core Web Vitals + nav timing
   diff-state <before.json> <after.json>
   canary <url> [--interval 60] [--max 3600] [--out report.json] [--fail-fast]

@@ -7,6 +7,8 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 ### Added
 - `ghax qa --accessibility [--tags ...]` runs the accessibility audit on every crawled page. Each page in the report gets `accessibility: {violations: {critical, serious, moderate, minor, unknown}, topRules, incomplete, failed}`. With the flag set, qa exits 1 when any page has a serious or critical violation (navigation or audit errors still exit 4); a bad `--tags` value stops the run with a usage error.
+- `ghax accessibility` works over the extension bridge. It injects the vendored axe-core in 128 KB `Runtime.evaluate` chunks into the top frame and every same-process iframe, runs it from the top frame, and lists cross-origin (out-of-process) iframes in `skippedFrames` with reason `bridge: iframes not audited`. Same guarantees as on CDP: the page's own `window.axe` is saved and restored, `--tags` is validated, and a navigation or frame attach/detach during the audit exits 4. `--url` navigates like `goto`.
+
 ### Changed
 - `ghax a11y` is now `ghax accessibility`; `a11y` stays as an alias. Error messages say `accessibility:` (e.g. "page changed during accessibility audit").
 

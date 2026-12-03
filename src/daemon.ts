@@ -235,6 +235,7 @@ const BRIDGE_SUPPORTED_COMMANDS = new Set([
   'cookies', 'cookies.delete', 'storage', 'auth.export',
   'batch', 'expect', 'record.start', 'record.stop', 'record.status',
   'gesture.scroll', 'gesture.key',
+  'accessibility', 'a11y',
   ...INPUT_VERBS,
   ...FIND_EL_VERBS,
   ...WINDOW_VERBS,
@@ -4731,6 +4732,7 @@ register('profile', async (ctx, _args, opts) => {
 
 // ─── accessibility (alias a11y) — axe-core audit ───────────────────────
 //
+// Works on both transports (bridge path: accessibilityAuditBridge below).
 // Injects the vendored, unmodified axe-core (vendor/axe-core/axe.min.js,
 // pinned v4.14.1) into the active page and runs it. The ~0.65 MB source is
 // shipped in 128 KB chunks through page.evaluate so a transport with a
@@ -4814,6 +4816,29 @@ async function restoreAxe(frame: A11yFrame, nonce: string): Promise<void> {
   }, nonce);
 }
 
+type A11yRaw = { stale?: boolean; unknownTags?: string[]; ruleCount: number; axeVersion: string; url?: string; violations?: A11yRule[]; incomplete?: A11yRule[] };
+
+const a11yUnknownTags = (t: string[]) =>
+  new DaemonError(`accessibility: unknown --tags ${t.join(',')} (try wcag2a, wcag2aa, wcag21aa, wcag22aa, best-practice)`, 2);
+const a11yChanged = (where: string) =>
+  new DaemonError(`accessibility: page changed during accessibility audit (navigation in ${where}), re-run`, 4);
+
+function a11yReport(raw: A11yRaw, tags: string[], skippedFrames: Array<{ url: string; reason: string }>) {
+  const violations = slimAxeRules(raw.violations ?? []);
+  const incomplete = slimAxeRules(raw.incomplete ?? []);
+  return {
+    url: raw.url,
+    tags,
+    axeVersion: raw.axeVersion,
+    ruleCount: raw.ruleCount,
+    skippedFrames,
+    violations,
+    incomplete,
+    counts: { violations: violations.length, incomplete: incomplete.length },
+    failed: violations.some((v) => v.impact === 'serious' || v.impact === 'critical'),
+  };
+}
+
 async function accessibilityAudit(ctx: Ctx, opts: Record<string, unknown>): Promise<unknown> {
   if (opts.tags !== undefined && (typeof opts.tags !== 'string' || !opts.tags.trim())) {
     throw new DaemonError('accessibility: --tags needs a comma-separated value, e.g. --tags wcag2a,wcag2aa', 2);
@@ -4822,9 +4847,11 @@ async function accessibilityAudit(ctx: Ctx, opts: Record<string, unknown>): Prom
     ? opts.tags.split(',').map((t) => t.trim()).filter(Boolean)
     : A11Y_DEFAULT_TAGS;
   if (!tags.length) throw new DaemonError('accessibility: --tags needs a comma-separated value, e.g. --tags wcag2a,wcag2aa', 2);
+  const url = typeof opts.url === 'string' && opts.url ? opts.url : null;
+  if (ctx.bridgeMode) return accessibilityAuditBridge(ctx, tags, url);
   const page = await activePage(ctx);
-  if (typeof opts.url === 'string' && opts.url) {
-    await page.goto(opts.url, { waitUntil: 'load' });
+  if (url) {
+    await page.goto(url, { waitUntil: 'load' });
   }
   const src = axeSource();
   const nonce = `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
@@ -4839,7 +4866,7 @@ async function accessibilityAudit(ctx: Ctx, opts: Record<string, unknown>): Prom
   page.on('framenavigated', onChange);
   page.on('frameattached', onChange);
   page.on('framedetached', onChange);
-  const changedError = () => new DaemonError(`accessibility: page changed during accessibility audit (navigation in ${changedIn}), re-run`, 4);
+  const changedError = () => a11yChanged(changedIn ?? page.url());
   try {
     for (const f of page.frames()) {
       if (f.isDetached()) { skippedFrames.push({ url: f.url(), reason: 'detached' }); continue; }
@@ -4854,7 +4881,7 @@ async function accessibilityAudit(ctx: Ctx, opts: Record<string, unknown>): Prom
     const top = page.mainFrame();
     if (changedIn !== null) throw changedError();
     if (!injected.includes(top)) throw new DaemonError('accessibility: could not inject axe-core into the top frame', 4);
-    let raw: { stale?: boolean; unknownTags?: string[]; ruleCount: number; axeVersion: string; url?: string; violations?: A11yRule[]; incomplete?: A11yRule[] };
+    let raw: A11yRaw;
     try {
       raw = await top.evaluate(async ([runTags, n]: [string[], string]) => {
         const w = window as any;
@@ -4871,32 +4898,141 @@ async function accessibilityAudit(ctx: Ctx, opts: Record<string, unknown>): Prom
       if (changedIn !== null) throw changedError();
       throw e;
     }
-    if (raw.unknownTags?.length) {
-      throw new DaemonError(`accessibility: unknown --tags ${raw.unknownTags.join(',')} (try wcag2a, wcag2aa, wcag21aa, wcag22aa, best-practice)`, 2);
-    }
-    if (raw.stale || changedIn !== null) {
-      if (changedIn === null) changedIn = page.url();
-      throw changedError();
-    }
-    const violations = slimAxeRules(raw.violations ?? []);
-    const incomplete = slimAxeRules(raw.incomplete ?? []);
-    return {
-      url: raw.url,
-      tags,
-      axeVersion: raw.axeVersion,
-      ruleCount: raw.ruleCount,
-      skippedFrames,
-      violations,
-      incomplete,
-      counts: { violations: violations.length, incomplete: incomplete.length },
-      failed: violations.some((v) => v.impact === 'serious' || v.impact === 'critical'),
-    };
+    if (raw.unknownTags?.length) throw a11yUnknownTags(raw.unknownTags);
+    if (raw.stale || changedIn !== null) throw changedError();
+    return a11yReport(raw, tags, skippedFrames);
   } finally {
     page.off('framenavigated', onChange);
     page.off('frameattached', onChange);
     page.off('framedetached', onChange);
     for (const f of attempted) {
       try { await restoreAxe(f, nonce); } catch { /* frame detached or navigated away */ }
+    }
+  }
+}
+
+// Bridge path. Same steps as above, over Runtime.evaluate through the relay:
+// every frame whose default execution context the page state tracks (the
+// main frame and same-process iframes) gets the vendored axe in A11Y_CHUNK
+// pieces, one Runtime.evaluate each, well under the bridge's message size,
+// and axe.run starts in the top frame. Out-of-process (cross-origin) iframes
+// live in targets the tab's debugger session doesn't see, so they are listed
+// in skippedFrames and axe's wait for them is shortened. A navigation, frame
+// attach or detach on the pinned peer during the audit fails it (exit 4), and
+// the nonce is re-checked inside the page before and after axe.run.
+async function accessibilityAuditBridge(ctx: Ctx, tags: string[], url: string | null): Promise<unknown> {
+  const bridge = verbBridge(ctx);
+  if (url) {
+    clearSnapshotRefs(ctx, 'the tab navigated (accessibility --url)');
+    await bridgeGoto(bridge, url);
+  }
+  const src = axeSource();
+  const nonce = `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+  const J = JSON.stringify;
+  const skippedFrames: Array<{ url: string; reason: string }> = [];
+  let changedIn: string | null = null;
+  const off = bridge.bridge.onEvent((ev: BridgeEvent) => {
+    if (bridge.instanceId !== null && ev.instanceId !== bridge.instanceId) return;
+    if (ev.method !== 'Page.frameNavigated' && ev.method !== 'Page.frameAttached' && ev.method !== 'Page.frameDetached') return;
+    const p = ev.params as { frame?: { url?: string }; frameId?: string };
+    if (changedIn === null) changedIn = p.frame?.url || (p.frameId ? `frame ${p.frameId}` : 'about:blank');
+  });
+  const attempted: string[] = [];
+  const evalIn = (uid: string, expr: string, timeoutMs?: number) =>
+    bridgeEvaluate(bridge, expr, { uniqueContextId: uid, timeoutMs });
+  try {
+    type FrameNode = { frame?: { id?: string; url?: string }; childFrames?: FrameNode[] };
+    const tree = await bridge.send('Page.getFrameTree', {}) as { frameTree?: FrameNode };
+    const contexts = verbPeerState(ctx, bridge).contexts;
+    const frameIds: string[] = [];
+    const collect = (n: FrameNode | undefined) => {
+      if (n?.frame?.id) frameIds.push(n.frame.id);
+      for (const c of n?.childFrames ?? []) collect(c);
+    };
+    collect(tree.frameTree);
+    // The page state can lag a navigation (a main-frame frameNavigated clears
+    // contexts that were announced just before it), so when any frame has no
+    // tracked default context, have Runtime re-announce every live one.
+    if (frameIds.some((id) => !contexts.has(id))) {
+      contexts.clear();
+      await bridge.send('Runtime.disable').catch(() => undefined);
+      await bridge.send('Runtime.enable').catch(() => undefined);
+      const deadline = Date.now() + 1000;
+      while (Date.now() < deadline && frameIds.some((id) => !contexts.has(id))) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    }
+    const topUid = (tree.frameTree?.frame?.id && contexts.get(tree.frameTree.frame.id)?.uniqueId)
+      || await mainFrameContextId(ctx, 1000, bridge);
+    if (!topUid) throw new DaemonError('accessibility: no live execution context in the top frame, re-run', 4);
+    // childUrls: the frame-tree children of this frame. Out-of-process iframes
+    // are missing from the tab's frame tree, so each injected frame also
+    // reports its own <iframe>/<frame> elements and the surplus is skipped.
+    const frames: Array<{ uid: string; url: string; childUrls: string[] }> = [];
+    const walk = (n: FrameNode | undefined) => {
+      const uid = n?.frame?.id ? contexts.get(n.frame.id)?.uniqueId : undefined;
+      const childUrls = (n?.childFrames ?? []).map((c) => c.frame?.url ?? '');
+      if (n === tree.frameTree) frames.push({ uid: topUid, url: n?.frame?.url ?? '', childUrls });
+      else if (uid) frames.push({ uid, url: n?.frame?.url ?? '', childUrls });
+      else skippedFrames.push({ url: n?.frame?.url ?? '', reason: 'bridge: iframes not audited' });
+      for (const c of n?.childFrames ?? []) walk(c);
+    };
+    walk(tree.frameTree);
+    for (const f of frames) {
+      attempted.push(f.uid);
+      try {
+        const elementUrls = await evalIn(f.uid, `(() => { const w = window; w.__ghaxAxeNonce = ${J(nonce)}; w.__ghaxAxePrev = { had: Object.prototype.hasOwnProperty.call(w, 'axe'), val: w.axe }; w.__ghaxAxeBuf = []; return [...document.querySelectorAll('iframe, frame')].map((e) => e.src || 'about:blank'); })()`) as string[];
+        const known = [...f.childUrls];
+        const unmatched = (elementUrls ?? []).filter((u) => {
+          const i = known.indexOf(u);
+          if (i < 0) return true;
+          known.splice(i, 1);
+          return false;
+        });
+        const surplus = (elementUrls ?? []).length - f.childUrls.length;
+        for (let i = 0; i < surplus; i++) skippedFrames.push({ url: unmatched[i] ?? '', reason: 'bridge: iframes not audited' });
+        for (let i = 0; i < src.length; i += A11Y_CHUNK) {
+          await evalIn(f.uid, `window.__ghaxAxeBuf.push(${J(src.slice(i, i + A11Y_CHUNK))}), true`);
+        }
+        // A page stub or a <div id="axe"> must not shadow the vendored copy.
+        await evalIn(f.uid, `(() => { const w = window; const code = w.__ghaxAxeBuf.join(''); delete w.__ghaxAxeBuf; delete w.axe; (0, eval)(code); return true; })()`);
+      } catch (e) {
+        if (f.uid === topUid) {
+          if (changedIn !== null || isStaleContextError(e)) throw a11yChanged(changedIn ?? 'the top frame');
+          throw new DaemonError(`accessibility: could not inject axe-core into the top frame: ${(e as Error).message.split('\n')[0]}`, 4);
+        }
+        skippedFrames.push({ url: f.url, reason: (e as Error).message.split('\n')[0] });
+      }
+    }
+    if (changedIn !== null) throw a11yChanged(changedIn);
+    const runOpts = skippedFrames.length ? ', frameWaitTime: 5000' : '';
+    let raw: A11yRaw;
+    try {
+      raw = await evalIn(topUid, `(async () => {
+        const w = window; const n = ${J(nonce)}; const runTags = ${J(tags)};
+        if (w.__ghaxAxeNonce !== n) return { stale: true, ruleCount: 0, axeVersion: '' };
+        const axe = w.axe;
+        const unknownTags = runTags.filter((t) => axe.getRules([t]).length === 0);
+        if (unknownTags.length) return { unknownTags, ruleCount: 0, axeVersion: axe.version };
+        const ruleCount = axe.getRules(runTags).length;
+        const r = await axe.run(document, { runOnly: { type: 'tag', values: runTags }${runOpts} });
+        if (w.__ghaxAxeNonce !== n) return { stale: true, ruleCount: 0, axeVersion: '' };
+        return { ruleCount, axeVersion: axe.version, url: location.href, violations: r.violations, incomplete: r.incomplete };
+      })()`, 120_000) as A11yRaw;
+    } catch (e) {
+      if (changedIn !== null || isStaleContextError(e)) throw a11yChanged(changedIn ?? 'the top frame');
+      throw e;
+    }
+    if (raw.unknownTags?.length) throw a11yUnknownTags(raw.unknownTags);
+    if (raw.stale || changedIn !== null) throw a11yChanged(changedIn ?? 'the top frame');
+    return a11yReport(raw, tags, skippedFrames);
+  } finally {
+    off();
+    // Only frames still carrying this run's nonce, so a page that navigated
+    // mid-audit never loses its own window.axe.
+    for (const uid of attempted) {
+      await evalIn(uid, `(() => { const w = window; if (w.__ghaxAxeNonce !== ${J(nonce)}) return; delete w.__ghaxAxeNonce; const prev = w.__ghaxAxePrev; delete w.__ghaxAxePrev; delete w.__ghaxAxeBuf; delete w.axe; if (prev && prev.had) w.axe = prev.val; })()`)
+        .catch(() => { /* frame detached or navigated away */ });
     }
   }
 }
