@@ -82,7 +82,6 @@ import {
   type BridgeTab,
   type ControlTarget,
 } from './bridge';
-import { nativeHostInstalled } from './native-messaging';
 import { recordableStep } from './record-filter';
 import { INPUT_RETRY_SAFE, INPUT_VERBS, bridgeInputIO, bridgeTargetPoint, clickAt, parseClickOpts, registerInput, type InputOn, type InputSend } from './input';
 import { captureBridgeScreenshot, registerScreenshot } from './screenshot';
@@ -5374,6 +5373,7 @@ async function main() {
   const bridgePortBase = Number(process.env.GHAX_BRIDGE_PORT) || 9223;
   const bridgePortExplicit = process.env.GHAX_BRIDGE_PORT_EXPLICIT === '1';
   let bridgePort = bridgePortBase;
+  const bridgeNonce = crypto.randomBytes(32).toString('hex');
   if (!bridgeMode && (!cdpHttpUrl || !cdpBrowserUrl)) {
     console.error('ghax daemon: missing GHAX_CDP_HTTP_URL / GHAX_CDP_BROWSER_URL env');
     process.exit(4);
@@ -5418,16 +5418,13 @@ async function main() {
     // "any local process can drive the browser" gap; off unless requested.
     const pairCode = process.env.GHAX_BRIDGE_PAIR_CODE || null;
     let started: Bridge;
-    // Native messaging host installed → bind an ephemeral port and announce it
-    // in the registry; the host finds us there, so no fixed window is needed.
-    // GHAX_BRIDGE_SCAN=1 forces the 9223-9262 window, for an extension that
-    // predates the host (sync-local sets it so it can reach and reload one).
-    const ephemeral = !bridgePortExplicit
-      && process.env.GHAX_BRIDGE_SCAN !== '1'
-      && nativeHostInstalled();
+    // Always bind in the 9223-9262 window so a scanning extension finds us; the
+    // native host finds us through the registry entry whatever the port, and
+    // checks we are us with this nonce (src/native-messaging.ts nativeProof).
     try {
-      started = await Bridge.create(ephemeral ? 0 : bridgePortBase, log, {
+      started = await Bridge.create(bridgePortBase, log, {
         ...(pairCode ? { pairCode } : {}),
+        nativeNonce: bridgeNonce,
         // An explicitly requested port must not silently land elsewhere.
         scan: !bridgePortExplicit,
       });
@@ -5443,7 +5440,7 @@ async function main() {
     bridgePort = started.port;
     logTag = `pid ${process.pid} :${bridgePort}`;
     if (pairCode) log(`bridge: pairing required — extensions must supply the code`);
-    log(`bridge: listening on ws://127.0.0.1:${bridgePort}${ephemeral ? ' (ephemeral, native host installed)' : ''} — waiting for extension`);
+    log(`bridge: listening on ws://127.0.0.1:${bridgePort} — waiting for extension`);
     started.on('hello', (info: { agent?: string; version?: string }) => {
       log(`bridge: extension connected (${info.agent ?? 'unknown'} v${info.version ?? '?'})`);
     });
@@ -5865,6 +5862,7 @@ async function main() {
     cwd: process.cwd(),
     browserKind,
     bridgePort: bridgeMode ? bridgePort : null,
+    ...(bridgeMode ? { bridgeNonce } : {}),
     startedAt: new Date(ctx.startedAt).toISOString(),
     name: AGENT_NAME,
   });

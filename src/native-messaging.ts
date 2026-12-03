@@ -17,17 +17,17 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { daemonRegistryDir } from './config';
+import { daemonRegistryDir, registryDirProblem } from './config';
 
 export const NATIVE_HOST_NAME = 'com.kepptic.ghax';
 
 /**
  * Chrome caps one host→extension message at 1 MiB. A CDP screenshot or a big
- * DOM snapshot is larger, so daemon frames are cut into pieces of this many
- * UTF-16 code units. JSON-escaping can double a piece (every `"` becomes
- * `\"`), so 256 Ki keeps the worst ordinary case near 512 KiB.
+ * DOM snapshot is larger, so daemon frames are cut into pieces whose `data`
+ * costs at most this many bytes once JSON-escaped and UTF-8 encoded. The
+ * other ~512 KiB is headroom for the envelope (`type`, `port`, `sid`, `chunk`).
  */
-export const CHUNK_CHARS = 256 * 1024;
+export const CHUNK_BYTES = 512 * 1024;
 /** Chrome's own limit on a host→extension message, in bytes. */
 export const MAX_HOST_MESSAGE_BYTES = 1024 * 1024;
 /** Chrome's limit on extension→host messages is 64 MiB; refuse anything above. */
@@ -84,20 +84,49 @@ export interface RelayFrame {
 let chunkSeq = 0;
 
 /**
- * Cut one daemon frame into messages that each fit Chrome's 1 MiB cap. Slices
- * never split a UTF-16 surrogate pair: a lone half would not survive the
- * UTF-8 round trip through stdio.
+ * Bytes one UTF-16 unit (or surrogate pair) of `data` costs inside the JSON
+ * frame: JSON.stringify escapes `"`, `\\` and C0 controls, and lone surrogates
+ * become `\\udxxx`; everything else is its UTF-8 length.
  */
-export function chunkFrame(port: number, sid: number, data: string, size = CHUNK_CHARS): RelayFrame[] {
-  if (data.length <= size) return [{ type: 'message', port, sid, data }];
-  const pieces: string[] = [];
-  for (let at = 0; at < data.length;) {
-    let end = Math.min(at + size, data.length);
-    const last = data.charCodeAt(end - 1);
-    if (end < data.length && last >= 0xd800 && last <= 0xdbff) end--;
-    pieces.push(data.slice(at, end));
-    at = end;
+function jsonUtf8Cost(data: string, at: number): { units: number; bytes: number } {
+  const c = data.charCodeAt(at);
+  if (c >= 0xd800 && c <= 0xdbff && at + 1 < data.length) {
+    const d = data.charCodeAt(at + 1);
+    if (d >= 0xdc00 && d <= 0xdfff) return { units: 2, bytes: 4 };
   }
+  if (c >= 0xd800 && c <= 0xdfff) return { units: 1, bytes: 6 };
+  if (c === 0x22 || c === 0x5c) return { units: 1, bytes: 2 };
+  // \b \t \n \f \r are 2 bytes, the rest of C0 is \u00XX; 6 is the safe bound.
+  if (c < 0x20) return { units: 1, bytes: 6 };
+  if (c < 0x80) return { units: 1, bytes: 1 };
+  if (c < 0x800) return { units: 1, bytes: 2 };
+  return { units: 1, bytes: 3 };
+}
+
+/**
+ * Cut one daemon frame into messages that each fit Chrome's 1 MiB cap,
+ * measured in encoded bytes (a CJK or control-heavy frame is 3-6x its UTF-16
+ * length). Slices never split a surrogate pair: a lone half would not survive
+ * the UTF-8 round trip through stdio.
+ */
+export function chunkFrame(port: number, sid: number, data: string, maxBytes = CHUNK_BYTES): RelayFrame[] {
+  // Fast path: even at 6 bytes a unit it fits.
+  if (data.length * 6 <= maxBytes) return [{ type: 'message', port, sid, data }];
+  const pieces: string[] = [];
+  let start = 0;
+  let bytes = 0;
+  for (let at = 0; at < data.length;) {
+    const { units, bytes: b } = jsonUtf8Cost(data, at);
+    if (bytes + b > maxBytes && at > start) {
+      pieces.push(data.slice(start, at));
+      start = at;
+      bytes = 0;
+    }
+    bytes += b;
+    at += units;
+  }
+  pieces.push(data.slice(start));
+  if (pieces.length === 1) return [{ type: 'message', port, sid, data }];
   const id = ++chunkSeq;
   const n = pieces.length;
   return pieces.map((p, i) => ({ type: 'message', port, sid, data: p, chunk: { id, i, n } }));
@@ -144,6 +173,26 @@ export interface RegistryEntry {
   port: number;
   pid: number;
   stateFile: string;
+  /** The daemon's bridgeNonce: what it must prove before the host relays a hello. */
+  nonce: string;
+}
+
+/** First frame the host sends a daemon: prove you hold the registry nonce. */
+export const NATIVE_CHALLENGE = 'native-challenge';
+/** The daemon's answer: `{type:'native-proof', proof}`. */
+export const NATIVE_PROOF = 'native-proof';
+
+/** HMAC-SHA256(nonce, challenge), hex. The daemon computes it, the host compares. */
+export function nativeProof(nonce: string, challenge: string): string {
+  return crypto.createHmac('sha256', nonce).update(challenge).digest('hex');
+}
+
+/** Constant-time check of a daemon's proof. */
+export function verifyNativeProof(nonce: string, challenge: string, proof: unknown): boolean {
+  if (typeof proof !== 'string') return false;
+  const want = Buffer.from(nativeProof(nonce, challenge), 'utf8');
+  const got = Buffer.from(proof, 'utf8');
+  return want.length === got.length && crypto.timingSafeEqual(want, got);
 }
 
 /** The registry dir: `~/.ghax/daemons`, or GHAX_DAEMON_REGISTRY (tests). */
@@ -168,26 +217,30 @@ function parseEntry(text: string, fileName: string): RegistryEntry | null {
   } catch {
     return null;
   }
-  const e = v as { pid?: unknown; bridgePort?: unknown; stateFile?: unknown } | null;
+  const e = v as { pid?: unknown; bridgePort?: unknown; stateFile?: unknown; bridgeNonce?: unknown } | null;
   if (!e || typeof e !== 'object') return null;
   const port = Number(e.bridgePort);
   const pid = Number(e.pid);
   if (e.bridgePort == null || !Number.isInteger(port) || port < 1 || port > 65535) return null;
   if (!Number.isInteger(pid) || pid < 1) return null;
+  // No nonce, no way to tell the daemon from whatever took its port: skip.
+  if (typeof e.bridgeNonce !== 'string' || e.bridgeNonce.length < 32) return null;
   // The file name is the pid; a mismatch is a copied or hand-edited file.
   if (fileName !== `${pid}.json`) return null;
-  return { port, pid, stateFile: typeof e.stateFile === 'string' ? e.stateFile : '' };
+  return { port, pid, stateFile: typeof e.stateFile === 'string' ? e.stateFile : '', nonce: e.bridgeNonce };
 }
 
 /**
  * Every live bridge daemon in the registry, sorted by port. Read-only: dead
  * pids are skipped, and pruning stays with the CLI (crates/cli/src/state.rs).
- * Non-bridge daemons, temp files and unparseable files are skipped.
+ * Non-bridge daemons, temp files and unparseable files are skipped. A registry
+ * dir that is a symlink or someone else's lists nothing.
  */
 export function listLiveDaemons(
   dir = registryDir(),
   alive: (pid: number) => boolean = pidAlive,
 ): RegistryEntry[] {
+  if (registryDirProblem(dir)) return [];
   let names: string[];
   try {
     names = fs.readdirSync(dir);
@@ -338,10 +391,19 @@ export function installHostManifests(
 }
 
 /**
- * True when some browser has our host manifest installed. The daemon reads
- * this to decide between an ephemeral port (native transport) and the
- * 9223-9262 scan window (fallback for extensions without the host).
+ * Remove our host manifest from every browser dir. Other hosts' manifests and
+ * the dirs themselves stay.
  */
-export function nativeHostInstalled(dirs = hostManifestDirs()): boolean {
-  return dirs.some((d) => fs.existsSync(path.join(d.dir, `${NATIVE_HOST_NAME}.json`)));
+export function uninstallHostManifests(dirs = hostManifestDirs()): string[] {
+  const removed: string[] = [];
+  for (const d of dirs) {
+    const file = path.join(d.dir, `${NATIVE_HOST_NAME}.json`);
+    try {
+      fs.unlinkSync(file);
+      removed.push(file);
+    } catch {
+      /* not installed there */
+    }
+  }
+  return removed;
 }

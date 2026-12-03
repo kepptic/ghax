@@ -22,7 +22,7 @@
 // Never read the real machine's browser profiles: names come from hello only.
 process.env.GHAX_BROWSER_PROFILE_ROOTS = '';
 import { WebSocket, WebSocketServer } from 'ws';
-import { readFileSync, mkdtempSync, rmSync } from 'fs';
+import { readFileSync, mkdtempSync, rmSync, statSync } from 'fs';
 import { spawn, type ChildProcess } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
@@ -31,7 +31,7 @@ import { Bridge, BridgeInterrupted, BRIDGE_PORT_RANGE } from '../src/bridge';
 import { PeerRegistry, type ProfileAnswer } from '../src/bridge-peers';
 import { readBridgeInventory } from '../src/browser-profiles';
 import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
-import { ChunkAssembler, FrameDecoder, encodeFrame, listLiveDaemons } from '../src/native-messaging';
+import { ChunkAssembler, FrameDecoder, encodeFrame, listLiveDaemons, nativeProof } from '../src/native-messaging';
 import { registerDaemon } from '../src/config';
 import { waitForTargetPage } from '../src/target-match';
 import { CircularBuffer, type ConsoleEntry, type NetworkEntry } from '../src/buffers';
@@ -2737,19 +2737,27 @@ async function main(): Promise<void> {
     }
   }
 
-  function writeEntry(registry: string, pid: number, bridgePort: number): void {
+  const NONCE = 'f'.repeat(64);
+  function writeEntry(registry: string, pid: number, bridgePort: number, bridgeNonce = NONCE): void {
     registerDaemon({
       pid, port: 1, stateFile: `/tmp/ghax-${pid}.json`, cwd: '/', browserKind: 'chrome',
-      bridgePort, startedAt: new Date().toISOString(),
+      bridgePort, bridgeNonce, startedAt: new Date().toISOString(),
     }, registry);
+  }
+  // A plain ws server that answers the host's nonce challenge like a daemon would.
+  function answerChallenges(ws: WebSocket, nonce = NONCE): void {
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.type === 'native-challenge') ws.send(JSON.stringify({ type: 'native-proof', proof: nativeProof(nonce, m.challenge) }));
+    });
   }
 
   await test('native host: lists registered bridge daemons and relays a hello handshake to a real Bridge', async () => {
     const registry = mkdtempSync(path.join(os.tmpdir(), 'ghax-nh-'));
-    const bridge = await Bridge.create(0, () => undefined, { graceMs: GRACE_MS, livenessMs: LIVENESS_MS, settleMs: SETTLE_MS });
+    const bridge = await Bridge.create(0, () => undefined, { graceMs: GRACE_MS, livenessMs: LIVENESS_MS, settleMs: SETTLE_MS, nativeNonce: NONCE });
     const ch = new NativeChannel(registry);
     try {
-      assert(bridge.port > 0 && bridge.port !== 0, `ephemeral port bound: ${bridge.port}`);
+      assert(bridge.port > 0, `port bound: ${bridge.port}`);
       await until(() => !!ch.last('host-hello'), 'host-hello');
       assert(ch.last('host-hello').protocol === 1, 'protocol 1');
       writeEntry(registry, process.pid, bridge.port);
@@ -2784,7 +2792,10 @@ async function main(): Promise<void> {
     const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await new Promise<void>((r) => wss.once('listening', () => r()));
     const port = (wss.address() as { port: number }).port;
-    wss.on('connection', (ws) => ws.send(big));
+    wss.on('connection', (ws) => {
+      answerChallenges(ws);
+      ws.on('message', (raw) => { if (JSON.parse(raw.toString()).type === 'native-challenge') ws.send(big); });
+    });
     const ch = new NativeChannel(registry);
     try {
       await until(() => !!ch.last('host-hello'), 'host-hello');
@@ -2811,36 +2822,73 @@ async function main(): Promise<void> {
     }
   });
 
-  await test('daemon: binds an ephemeral port when the native host manifest is installed, the scan window with GHAX_BRIDGE_SCAN=1', async () => {
-    for (const scan of [false, true]) {
-      const dir = mkdtempSync(path.join(os.tmpdir(), 'ghax-nh-d-'));
-      // HOME=dir: the daemon looks for the manifest under this fake home.
-      const hosts = process.platform === 'darwin'
-        ? path.join(dir, 'Library', 'Application Support', 'Google', 'Chrome', 'NativeMessagingHosts')
-        : path.join(dir, '.config', 'google-chrome', 'NativeMessagingHosts');
-      mkdirSync(hosts, { recursive: true });
-      writeFileSync(path.join(hosts, 'com.kepptic.ghax.json'), '{}');
-      const base = reserveBase();
-      const child = spawn(process.execPath, [path.join(root, 'dist/ghax-daemon.mjs')], {
-        env: {
-          ...process.env, HOME: dir, XDG_CONFIG_HOME: '', GHAX_STATE_FILE: path.join(dir, 'ghax.json'),
-          GHAX_DAEMON_REGISTRY: path.join(dir, 'daemons'),
-          GHAX_BRIDGE: '1', GHAX_BRIDGE_PORT: String(base), GHAX_BROWSER_KIND: 'chrome',
-          ...(scan ? { GHAX_BRIDGE_SCAN: '1' } : {}),
-        },
-        stdio: 'ignore',
+  await test('native host: a stale entry pointing at a non-ghax listener never gets the hello', async () => {
+    const registry = mkdtempSync(path.join(os.tmpdir(), 'ghax-nh-'));
+    // Something else now holds the dead daemon's port: it either ignores the
+    // challenge or answers it with a wrong proof. Neither may see a hello.
+    const got: string[] = [];
+    const servers: WebSocketServer[] = [];
+    const ports: number[] = [];
+    for (const mode of ['silent', 'wrong'] as const) {
+      const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+      await new Promise<void>((r) => wss.once('listening', () => r()));
+      wss.on('connection', (ws) => {
+        if (mode === 'wrong') answerChallenges(ws, 'e'.repeat(64));
+        ws.on('message', (raw) => got.push(raw.toString()));
       });
-      try {
-        let entries: ReturnType<typeof listLiveDaemons> = [];
-        await until(() => (entries = listLiveDaemons(path.join(dir, 'daemons'))).length === 1, 'daemon registered', 10000);
-        const p = entries[0]!.port;
-        if (scan) assert(p >= base && p < base + BRIDGE_PORT_RANGE, `scan window: ${p}`);
-        else assert(p < base || p >= base + BRIDGE_PORT_RANGE, `ephemeral, outside the window: ${p}`);
-      } finally {
-        child.kill('SIGTERM');
-        await new Promise((r) => child.once('exit', r));
-        rmSync(dir, { recursive: true, force: true });
+      servers.push(wss);
+      ports.push((wss.address() as { port: number }).port);
+    }
+    const ch = new NativeChannel(registry);
+    try {
+      await until(() => !!ch.last('host-hello'), 'host-hello');
+      writeEntry(registry, process.pid, ports[0]!);
+      writeEntry(registry, process.ppid, ports[1]!);
+      await until(() => !!ch.last('daemons', (m) => m.daemons.length === 2), 'both listed');
+      const hello = JSON.stringify({ type: 'hello', agent: 'ghax-ext', version: '0.21.0', pairToken: 'secret' });
+      for (const [i, port] of ports.entries()) {
+        ch.post({ type: 'connect', port, sid: 10 + i });
+        ch.post({ type: 'send', sid: 10 + i, data: hello });
       }
+      await until(() => !!ch.last('closed', (m) => m.sid === 11), 'wrong proof dropped');
+      await until(() => !!ch.last('closed', (m) => m.sid === 10), 'silent listener dropped after the proof timeout', 6000);
+      assert(!ch.last('open', (m) => m.sid === 10 || m.sid === 11), 'never reported open');
+      assert(got.every((f) => JSON.parse(f).type === 'native-challenge'), `listeners saw only challenges: ${got.join(' | ')}`);
+    } finally {
+      await ch.exit().catch(() => null);
+      for (const w of servers) w.close();
+      rmSync(registry, { recursive: true, force: true });
+    }
+  });
+
+  await test('daemon: binds in the scan window and registers a bridge nonce the host accepts', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'ghax-nh-d-'));
+    const base = reserveBase();
+    const child = spawn(process.execPath, [path.join(root, 'dist/ghax-daemon.mjs')], {
+      env: {
+        ...process.env, HOME: dir, XDG_CONFIG_HOME: '', GHAX_STATE_FILE: path.join(dir, 'ghax.json'),
+        GHAX_DAEMON_REGISTRY: path.join(dir, 'daemons'),
+        GHAX_BRIDGE: '1', GHAX_BRIDGE_PORT: String(base), GHAX_BROWSER_KIND: 'chrome',
+      },
+      stdio: 'ignore',
+    });
+    const ch = new NativeChannel(path.join(dir, 'daemons'));
+    try {
+      let entries: ReturnType<typeof listLiveDaemons> = [];
+      await until(() => (entries = listLiveDaemons(path.join(dir, 'daemons'))).length === 1, 'daemon registered', 10000);
+      const p = entries[0]!.port;
+      assert(p >= base && p < base + BRIDGE_PORT_RANGE, `scan window: ${p}`);
+      assert(/^[0-9a-f]{64}$/.test(entries[0]!.nonce), 'nonce registered');
+      const mode = statSync(path.join(dir, 'daemons', `${entries[0]!.pid}.json`)).mode & 0o777;
+      assert(mode === 0o600, `entry mode ${mode.toString(8)}`);
+      await until(() => !!ch.last('daemons', (m) => m.daemons.some((d: any) => d.port === p)), 'host lists it');
+      ch.post({ type: 'connect', port: p, sid: 1 });
+      await until(() => !!ch.last('open', (m) => m.sid === 1), 'real daemon passes the nonce check', 5000);
+    } finally {
+      await ch.exit().catch(() => null);
+      child.kill('SIGTERM');
+      await new Promise((r) => child.once('exit', r));
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

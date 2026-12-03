@@ -1759,14 +1759,7 @@ fn cmd_attach_extension(parsed: &Parsed, cfg: &Config) -> Result<i32> {
     // extension scans the whole window, so this needs no action, but a user
     // debugging two sessions has to be able to tell them apart.
     let actual_port = bridge_port_from_state(&state).unwrap_or(bridge_port);
-    let in_scan_window = (BRIDGE_PORT_FIRST..BRIDGE_PORT_FIRST + 40).contains(&actual_port);
-    if !port_explicit && !in_scan_window {
-        // The daemon found the native messaging host installed and took an
-        // ephemeral port; the extension learns it from the daemon registry.
-        println!(
-            "  Bridge port {actual_port} (ephemeral: native messaging host installed; an extension older than v0.21 needs GHAX_BRIDGE_SCAN=1)."
-        );
-    } else if actual_port != bridge_port {
+    if actual_port != bridge_port {
         println!(
             "  Port {bridge_port} was busy (another ghax daemon?) — this one took {actual_port}."
         );

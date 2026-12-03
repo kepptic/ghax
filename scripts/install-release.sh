@@ -131,7 +131,15 @@ cp "$INNER/ghax-daemon.mjs" "$SHARE_DIR/ghax-daemon.mjs"
 # extension then keeps using the port scan.
 if [ -f "$INNER/ghax-native-host.mjs" ]; then
   cp "$INNER/ghax-native-host.mjs" "$SHARE_DIR/ghax-native-host.mjs"
-  node "$SHARE_DIR/ghax-native-host.mjs" --install || echo "install-release: native host install failed; the bridge falls back to the port scan" >&2
+  # The extension this install points users at is $SHARE_DIR/extension (see
+  # resolve_extension_dir in crates/cli/src/attach.rs). Its unpacked id is a
+  # hash of that path, so name it explicitly for allowed_origins.
+  if [ -d "$INNER/extension" ]; then
+    rm -rf "$SHARE_DIR/extension"
+    cp -R "$INNER/extension" "$SHARE_DIR/extension"
+  fi
+  node "$SHARE_DIR/ghax-native-host.mjs" --install --launcher "$SHARE_DIR/ghax-native-host" \
+    --extension-dir "$SHARE_DIR/extension" || echo "install-release: native host install failed; the bridge falls back to the port scan" >&2
 fi
 
 # Bootstrap node_modules. The shared helper handles version-mismatch

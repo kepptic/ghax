@@ -20,10 +20,14 @@ import {
   extensionIdFromPath,
   installHostManifests,
   listLiveDaemons,
-  nativeHostInstalled,
+  nativeProof,
   readAllowedIds,
+  uninstallHostManifests,
+  verifyNativeProof,
 } from '../src/native-messaging';
-import { registerDaemon } from '../src/config';
+import { ensureRegistryDir, registerDaemon } from '../src/config';
+
+const NONCE = 'n'.repeat(64);
 
 let checks = 0;
 let failures = 0;
@@ -91,27 +95,51 @@ c('chunkFrame + ChunkAssembler round-trip a big frame, interleaved with another 
 
 c('chunkFrame never splits a surrogate pair, and every piece fits under 1 MiB encoded', () => {
   const s = 'a' + '😀'.repeat(10);
-  const parts = chunkFrame(1, 1, s, 2);
+  const parts = chunkFrame(1, 1, s, 8);
   for (const p of parts) {
     const last = p.data.charCodeAt(p.data.length - 1);
     assert(!(last >= 0xd800 && last <= 0xdbff), `piece ends in a high surrogate: ${JSON.stringify(p.data)}`);
   }
-  assert(parts.map((p) => p.data).join('') === s, 'reassembles');
+  assert(parts.length > 1 && parts.map((p) => p.data).join('') === s, 'reassembles');
   const huge = chunkFrame(1, 1, '"'.repeat(3 * 1024 * 1024));
   for (const p of huge) assert(encodeFrame(p).length < 1024 * 1024, `piece is ${encodeFrame(p).length} bytes`);
+});
+
+c('chunkFrame sizes pieces by encoded UTF-8 bytes: control chars and CJK stay under 1 MiB', () => {
+  const MiB = 1024 * 1024;
+  // 2 Mi UTF-16 units each: well over 1 MiB once escaped (\u0001 = 6 bytes) or
+  // encoded (CJK = 3 bytes). A char-count cut would emit ~1.5-3 MiB pieces.
+  const payloads = {
+    control: '\u0001\u001f\n\t'.repeat(512 * 1024),
+    cjk: '漢字テスト'.repeat(400 * 1024),
+    mixed: ('a"\\\u0000漢😀').repeat(300 * 1024),
+  };
+  for (const [name, data] of Object.entries(payloads)) {
+    const parts = chunkFrame(9300, 1, data);
+    assert(parts.length > 1, `${name}: split`);
+    for (const p of parts) {
+      const n = encodeFrame(p).length;
+      assert(n < MiB, `${name}: piece is ${n} bytes`);
+    }
+    const asm = new ChunkAssembler();
+    let whole: string | null = null;
+    for (const p of parts) whole = asm.push(p) ?? whole;
+    assert(whole === data, `${name}: reassembles byte-identical`);
+  }
 });
 
 c('listLiveDaemons returns only live bridge daemons, sorted by port', () => {
   const dir = path.join(tmp, 'daemons');
   const base = { cwd: '/', browserKind: 'chrome', startedAt: new Date().toISOString() };
-  registerDaemon({ ...base, pid: process.pid, port: 1, stateFile: '/a.json', bridgePort: 50001 }, dir);
-  registerDaemon({ ...base, pid: 999_999_1, port: 2, stateFile: '/b.json', bridgePort: 50000 }, dir);
-  registerDaemon({ ...base, pid: process.ppid, port: 3, stateFile: '/c.json', bridgePort: null }, dir);
+  registerDaemon({ ...base, pid: process.pid, port: 1, stateFile: '/a.json', bridgePort: 50001, bridgeNonce: NONCE }, dir);
+  registerDaemon({ ...base, pid: 999_999_1, port: 2, stateFile: '/b.json', bridgePort: 50000, bridgeNonce: NONCE }, dir);
+  // A bridge entry without a nonce can't be verified, so it isn't listed.
+  fs.writeFileSync(path.join(dir, `${process.ppid}.json`), JSON.stringify({ pid: process.ppid, bridgePort: 50003 }));
   fs.writeFileSync(path.join(dir, '12345.json'), 'not json');
-  fs.writeFileSync(path.join(dir, '777.json'), JSON.stringify({ pid: 778, bridgePort: 50002 }));
+  fs.writeFileSync(path.join(dir, '777.json'), JSON.stringify({ pid: 778, bridgePort: 50002, bridgeNonce: NONCE }));
   const alive = (pid: number) => pid === process.pid || pid === 778 || pid === process.ppid;
   const got = listLiveDaemons(dir, alive);
-  assert(got.length === 1 && got[0]!.port === 50001 && got[0]!.pid === process.pid && got[0]!.stateFile === '/a.json', JSON.stringify(got));
+  assert(got.length === 1 && got[0]!.port === 50001 && got[0]!.pid === process.pid && got[0]!.stateFile === '/a.json' && got[0]!.nonce === NONCE, JSON.stringify(got));
   assert(listLiveDaemons(path.join(tmp, 'missing')).length === 0, 'missing dir is empty');
 });
 
@@ -129,7 +157,6 @@ c('installHostManifests writes only where the browser exists and keeps ids alrea
     { browser: 'chrome', root: chromeRoot, dir: path.join(chromeRoot, 'NativeMessagingHosts') },
     { browser: 'edge', root: path.join(tmp, 'Edge'), dir: path.join(tmp, 'Edge', 'NativeMessagingHosts') },
   ];
-  assert(!nativeHostInstalled(dirs), 'nothing installed yet');
   const idA = 'a'.repeat(32);
   const idB = 'b'.repeat(32);
   const r1 = installHostManifests('/opt/ghax-native-host', [idA, 'not-an-id'], dirs);
@@ -141,7 +168,34 @@ c('installHostManifests writes only where the browser exists and keeps ids alrea
   const m = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert(m.name === NATIVE_HOST_NAME && m.type === 'stdio' && m.path === '/opt/ghax-native-host', JSON.stringify(m));
   assert(r2.extensionIds.length === 2, 'both ids');
-  assert(nativeHostInstalled(dirs), 'installed now');
+  const removed = uninstallHostManifests(dirs);
+  assert(removed.length === 1 && removed[0] === file && !fs.existsSync(file), JSON.stringify(removed));
+  assert(uninstallHostManifests(dirs).length === 0, 'second uninstall is a no-op');
+});
+
+c('nonce proof: HMAC over the challenge, wrong nonce or proof rejected', () => {
+  const p = nativeProof(NONCE, 'chal');
+  assert(verifyNativeProof(NONCE, 'chal', p), 'right proof');
+  assert(!verifyNativeProof('m'.repeat(64), 'chal', p), 'other nonce');
+  assert(!verifyNativeProof(NONCE, 'other', p), 'other challenge');
+  assert(!verifyNativeProof(NONCE, 'chal', undefined), 'missing proof');
+});
+
+c('registry dir: refused when a symlink, tightened to 0700 when loose', () => {
+  const real = path.join(tmp, 'reg-real');
+  fs.mkdirSync(real, { mode: 0o755 });
+  fs.chmodSync(real, 0o755);
+  ensureRegistryDir(real);
+  assert((fs.statSync(real).mode & 0o777) === 0o700, `mode ${(fs.statSync(real).mode & 0o777).toString(8)}`);
+  const link = path.join(tmp, 'reg-link');
+  fs.symlinkSync(real, link);
+  let threw = false;
+  try { ensureRegistryDir(link); } catch { threw = true; }
+  assert(threw, 'symlink refused');
+  const base = { cwd: '/', browserKind: 'chrome', startedAt: new Date().toISOString() };
+  registerDaemon({ ...base, pid: process.pid, port: 1, stateFile: '/a.json', bridgePort: 50001, bridgeNonce: NONCE }, real);
+  assert(listLiveDaemons(real).length === 1, 'real dir lists');
+  assert(listLiveDaemons(link).length === 0, 'symlinked dir lists nothing');
 });
 
 c('installHostManifests writes nothing when no extension id is known', () => {

@@ -214,8 +214,92 @@ pub fn cmd_version(parsed: &Parsed, cfg: &Config) -> Result<i32> {
             "WARNING: bridge extension is v{v}, CLI is v{cli_version} — reload it in edge://extensions (or chrome://extensions)."
         );
     }
+    for (manifest, launcher, node) in broken_native_launchers() {
+        eprintln!();
+        eprintln!(
+            "WARNING: native host launcher {launcher} (from {manifest}) runs {node}, which no longer exists — the bridge falls back to the port scan. Re-run 'npm run install-link' (or install-release.sh)."
+        );
+    }
 
     Ok(EXIT_OK)
+}
+
+/// NativeMessagingHosts dirs, mirroring hostManifestDirs in src/native-messaging.ts.
+fn native_host_manifest_dirs() -> Vec<std::path::PathBuf> {
+    let Some(home) = state::home_dir() else {
+        return Vec::new();
+    };
+    let roots: Vec<std::path::PathBuf> = if cfg!(target_os = "macos") {
+        let base = home.join("Library/Application Support");
+        [
+            "Google/Chrome",
+            "Google/Chrome Beta",
+            "Google/Chrome Canary",
+            "Microsoft Edge",
+            "Microsoft Edge Beta",
+            "Microsoft Edge Dev",
+            "Chromium",
+        ]
+        .iter()
+        .map(|r| base.join(r))
+        .collect()
+    } else if cfg!(target_os = "linux") {
+        let base = std::env::var("XDG_CONFIG_HOME")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"));
+        [
+            "google-chrome",
+            "google-chrome-beta",
+            "microsoft-edge",
+            "microsoft-edge-beta",
+            "chromium",
+        ]
+        .iter()
+        .map(|r| base.join(r))
+        .collect()
+    } else {
+        Vec::new()
+    };
+    roots
+        .into_iter()
+        .map(|r| r.join("NativeMessagingHosts"))
+        .collect()
+}
+
+/// The node path a launcher written by `ghax-native-host --install` execs.
+fn launcher_node_path(launcher_text: &str) -> Option<String> {
+    launcher_text.lines().find_map(|l| {
+        let rest = l.strip_prefix("exec \"")?;
+        let end = rest.find('"')?;
+        Some(rest[..end].to_string())
+    })
+}
+
+/// (manifest, launcher, node) for every installed host manifest whose
+/// launcher bakes in a node binary that is gone (node upgraded or removed).
+fn broken_native_launchers() -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for dir in native_host_manifest_dirs() {
+        let manifest = dir.join("com.kepptic.ghax.json");
+        let Ok(raw) = std::fs::read_to_string(&manifest) else {
+            continue;
+        };
+        let v: Value = serde_json::from_str(&raw).unwrap_or_default();
+        let Some(launcher) = v.get("path").and_then(|p| p.as_str()) else {
+            continue;
+        };
+        let Ok(text) = std::fs::read_to_string(launcher) else {
+            continue;
+        };
+        if let Some(node) = launcher_node_path(&text)
+            && !std::path::Path::new(&node).exists()
+        {
+            out.push((manifest.display().to_string(), launcher.to_string(), node));
+        }
+    }
+    out
 }
 
 fn query_daemon(cfg: &Config) -> Option<Value> {
@@ -249,5 +333,20 @@ fn short_sha(sha: &str) -> String {
         "<unknown>".to_string()
     } else {
         sha.chars().take(12).collect()
+    }
+}
+
+#[cfg(test)]
+mod native_launcher_tests {
+    use super::launcher_node_path;
+
+    #[test]
+    fn reads_the_baked_node_path() {
+        let text = "#!/bin/sh\n# Written by ghax-native-host --install.\nexec \"/opt/node/bin/node\" \"/x/ghax-native-host.mjs\" \"$@\"\n";
+        assert_eq!(
+            launcher_node_path(text).as_deref(),
+            Some("/opt/node/bin/node")
+        );
+        assert_eq!(launcher_node_path("#!/bin/sh\necho hi\n"), None);
     }
 }

@@ -272,8 +272,8 @@ function onNativeMessage(msg) {
 
 /**
  * Try the native host once. Resolves 'native' when it says host-hello in time,
- * else 'scan'. Switching transport drops every connection: their ports mean
- * different things on the two transports (pool slots vs. ephemeral ports).
+ * else 'scan'. Switching transport drops every connection: the scan holds one
+ * per window slot, native exactly one per daemon the host lists.
  */
 function startNative() {
   if (nativeStarting) return nativeStarting;

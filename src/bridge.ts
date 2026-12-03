@@ -43,6 +43,7 @@ import { ambiguousTarget, EXIT_STALE_REF, withRetry } from './errors';
 import { WebSocketServer, WebSocket } from 'ws';
 import { EventEmitter } from 'events';
 import * as crypto from 'crypto';
+import { NATIVE_CHALLENGE, NATIVE_PROOF, nativeProof } from './native-messaging';
 import { CdpStats, type CdpStatsSnapshot } from './cdp-stats';
 import { actionability, type ActionabilityKind, type ActionabilityResult } from './actionability';
 import { RefRegistry, type RefAllocator } from './ref-registry';
@@ -211,6 +212,12 @@ export interface BridgeOptions {
   profileLookup?: ProfileLookup;
   /** Installed bridge profiles (tests). Default: installedBridgeProfiles(). */
   installedProfiles?: InventorySource;
+  /**
+   * The registry entry's bridgeNonce. The native host sends `native-challenge`
+   * before relaying a hello; we answer with nativeProof(nonce, challenge) so it
+   * knows the port is still ours. Unset: challenges go unanswered.
+   */
+  nativeNonce?: string;
 }
 /** Commands queued while DEGRADED before we stop pretending and fail fast. */
 const QUEUE_CAP = 32;
@@ -421,6 +428,7 @@ export class Bridge extends EventEmitter {
   private readonly graceMs: number;
   private readonly livenessMs: number;
   private readonly pairCode: string | null;
+  private readonly nativeNonce: string | null;
   // Timestamps of failed pairing attempts in a rolling window, used to throttle
   // brute force. A CORRECT code is never counted and never delayed, so the
   // legit extension is unaffected; only wrong/missing codes accrue delay. The
@@ -458,6 +466,7 @@ export class Bridge extends EventEmitter {
     this.livenessMs = opts.livenessMs ?? LIVENESS_MS;
     this.settleMs = opts.settleMs ?? SETTLE_MS;
     this.pairCode = opts.pairCode && opts.pairCode.trim() ? opts.pairCode.trim() : null;
+    this.nativeNonce = opts.nativeNonce ?? null;
     this.wss = opts.server ?? new WebSocketServer({ host: '127.0.0.1', port });
     this.port = port;
     this.wss.on('connection', (ws) => this.handleConnection(ws));
@@ -485,9 +494,8 @@ export class Bridge extends EventEmitter {
     log: (msg: string) => void = () => undefined,
     opts: BridgeOptions & { scan?: boolean } = {},
   ): Promise<Bridge> {
-    // Port 0 = ephemeral: the OS picks a free port. Used with the native
-    // messaging transport, where the extension learns the port from the
-    // registry instead of scanning a fixed window (src/native-messaging.ts).
+    // Port 0 = the OS picks a free port, nothing scans for it. Tests only: the
+    // daemon always binds in the scan window so a scanning extension finds it.
     const range = opts.scan === false || port === 0 ? 1 : BRIDGE_PORT_RANGE;
     let lastErr: unknown = null;
     for (let candidate = port; candidate < port + range; candidate++) {
@@ -833,6 +841,12 @@ export class Bridge extends EventEmitter {
     const peer = this.registry.forSocket(ws);
     if (peer) peer.lastFrameAt = Date.now();
 
+    if (msg && msg.type === NATIVE_CHALLENGE) {
+      if (this.nativeNonce && typeof msg.challenge === 'string') {
+        this.rawSend(ws, { type: NATIVE_PROOF, proof: nativeProof(this.nativeNonce, msg.challenge) });
+      }
+      return;
+    }
     if (msg && msg.type === 'hello') {
       this.handleHello(msg, ws);
       return;
