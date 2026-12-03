@@ -6,6 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+_No changes yet._
+
+## [0.20.0] - 2026-12-03
 ### Added
 - `ghax attach --extension --browser <X>` and `ghax bridge use <X>` match a connected browser by its Chrome/Edge profile name (as listed by `ghax bridge profiles`), case-insensitive and exact. A popup label is an additional alias: a browser matches by its label or by its profile name. `brand:name` checks the browser's real brand first (a Chrome profile labelled `edge:Ops` is never matched by `edge:Ops`). Names match in full, not truncated. When several browsers match, the attach is refused as before and the error lists a `--browser` form that picks each one, or says `no unique selector: set a popup label in one browser`; every listed form is checked to resolve to that browser alone. While a browser's profile lookup is still running and it could be the one named, selection waits (bounded) and then refuses with `profile lookup pending ... retry`. `bridge use` with an unknown name fails with `BRIDGE_NO_CANDIDATE`.
 
@@ -1985,7 +1988,8 @@ triples (macOS x64/ARM, Linux x64/ARM, Windows x64).
 - `--json` flag on every command for machine-readable output.
 - `bun build --compile` single-binary CLI + Node ESM daemon bundle.
 
-[Unreleased]: https://github.com/kepptic/ghax/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/kepptic/ghax/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/kepptic/ghax/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/kepptic/ghax/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/kepptic/ghax/compare/v0.17.7...v0.18.0
 [0.17.7]: https://github.com/kepptic/ghax/compare/v0.17.6...v0.17.7
