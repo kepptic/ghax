@@ -20,7 +20,8 @@ Connection:
          [--takeover] [--json]
          # Without --port, scans :9222-9230. Multiple running → picker.
          # --launch always starts a NEW browser; with no --port it picks the
-         #   first free port from :9222 up and never reuses a listener.
+         #   first free port from :9222 up, skips the bridge ports
+         #   9223-9232 and never reuses a listener.
          # Refuses (exit 2) a browser another ghax daemon drives, or one whose
          #   profile differs from --data-dir. --takeover overrides both.
          # Prints the attached profile on stderr; --json adds userDataDir.
