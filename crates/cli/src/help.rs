@@ -303,7 +303,7 @@ Orchestrated:
      [--out report.json] [--screenshots <dir>] [--no-screenshots]
      [--annotate] [--gif <out.gif>]
   profile [--duration sec] [--heap] [--extension <ext-id>]
-  a11y [--tags wcag2a,wcag2aa,wcag22aa] [--url <u>] [--json]  # axe-core audit; exit 1 on serious/critical
+  a11y [--tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa] [--url <u>] [--json]  # axe-core audit; exit 1 on serious/critical
   perf [--wait <ms>]                  # Core Web Vitals + nav timing
   diff-state <before.json> <after.json>
   canary <url> [--interval 60] [--max 3600] [--out report.json] [--fail-fast]

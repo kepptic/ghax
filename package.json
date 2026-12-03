@@ -61,7 +61,9 @@
     "dist/ghax-daemon.mjs",
     "src/",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "vendor/axe-core/LICENSE",
+    "vendor/axe-core/LICENSE-3RD-PARTY.txt"
   ],
   "repository": {
     "type": "git",

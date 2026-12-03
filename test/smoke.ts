@@ -1662,6 +1662,44 @@ c('a11y reports violations (exit 1) and passes a clean page (exit 0)', async () 
   }
 });
 
+c('a11y ignores a page stub window.axe, survives <div id="axe">, audits iframes, rejects bogus tags', async () => {
+  const img = '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">';
+  const page = (body: string, head = '') => `<!doctype html><html lang="en"><head><title>t</title>${head}</head><body><main><h1>t</h1>${body}</main></body></html>`;
+  const pages: Record<string, string> = {
+    '/stub': page(img, '<script>window.axe={run:async()=>({violations:[],incomplete:[]}),getRules:()=>[1],version:"0"}</script>'),
+    '/divid': page(`<div id="axe"></div>${img}`),
+    '/frame': page('<iframe src="/inner"></iframe>'),
+    '/inner': page(img),
+    '/clean': page(''),
+  };
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(pages[req.url ?? ''] ?? pages['/clean']);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  try {
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    type D = { violations: Array<{ id: string }>; axeVersion: string; ruleCount: number };
+    for (const p of ['/stub', '/divid', '/frame']) {
+      const r = await run(['a11y', '--url', `${base}${p}`, '--json'], { allowFailure: true });
+      assert(r.exitCode === 1, `${p} exit ${r.exitCode}: ${r.stderr}`);
+      const d = parseJson<D>(r.stdout);
+      assert(d.violations.some((v) => v.id === 'image-alt'), `${p}: image-alt missing`);
+      assert(d.axeVersion !== '0' && d.ruleCount > 0, `${p}: axeVersion/ruleCount ${d.axeVersion}/${d.ruleCount}`);
+    }
+    await run(['a11y', '--url', `${base}/stub`], { allowFailure: true });
+    const stubKept = await run(['eval', 'window.axe.version']);
+    assert(stubKept.stdout.trim().replace(/"/g, '') === '0', `page stub not restored: ${stubKept.stdout}`);
+    const bad = await run(['a11y', '--tags', 'bogus', '--json'], { allowFailure: true });
+    assert(bad.exitCode === 2, `bogus tags exit ${bad.exitCode}`);
+    const bare = await run(['a11y', '--tags'], { allowFailure: true });
+    assert(bare.exitCode === 2, `bare --tags exit ${bare.exitCode}`);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 c('console --dedup collapses repeats with count', async () => {
   // Seed 5 identical errors + 1 unique one, then dedup. The console
   // buffer persists across smoke runs against the same daemon, so use
