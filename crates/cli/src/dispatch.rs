@@ -341,7 +341,8 @@ fn dispatch_inner(cfg: &Config, verb: &str, rest: &[String]) -> Result<i32> {
             let port = state::require_daemon(cfg)?;
             let data = rpc::call(
                 port,
-                "accessibility",
+                // Send the name as typed so a new CLI still works against an old daemon.
+                verb,
                 parsed.positional_value(),
                 parsed.opts_without_json(),
             )?;

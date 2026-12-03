@@ -648,6 +648,23 @@ async function mainFrameContextId(ctx: Ctx, waitMs = 2000, conn: BridgeConn = ve
 }
 
 /**
+ * Clear the tracked contexts and have Runtime re-announce every live one.
+ * Runtime.enable also replays stored console/exception events; the page state
+ * drops those (timestamp <= cutoff) so they are not recorded twice.
+ */
+async function reannounceRuntime(ctx: Ctx, bridge: BridgeConn): Promise<void> {
+  const st = verbPeerState(ctx, bridge);
+  st.contexts.clear();
+  st.replayCutoff = Date.now();
+  try {
+    await bridge.send('Runtime.disable').catch(() => undefined);
+    await bridge.send('Runtime.enable').catch(() => undefined);
+  } finally {
+    st.replayCutoff = null;
+  }
+}
+
+/**
  * `Runtime.evaluate` pinned to the main frame's live context, with one
  * self-heal retry if the pin went stale between resolve and dispatch.
  *
@@ -662,9 +679,7 @@ async function bridgeEval(ctx: Ctx, expression: string, timeoutMs?: number): Pro
   } catch (err) {
     if (!isStaleContextError(err)) throw err;
     // Re-announce every context, wait for the new main-frame default, retry.
-    verbPeerState(ctx, bridge).contexts.clear();
-    await bridge.send('Runtime.disable').catch(() => undefined);
-    await bridge.send('Runtime.enable').catch(() => undefined);
+    await reannounceRuntime(ctx, bridge);
     const fresh = await mainFrameContextId(ctx, 2000, bridge);
     return await bridgeEvaluate(bridge, expression, { uniqueContextId: fresh, timeoutMs });
   }
@@ -4920,9 +4935,11 @@ async function accessibilityAudit(ctx: Ctx, opts: Record<string, unknown>): Prom
 // in skippedFrames and axe's wait for them is shortened. A navigation, frame
 // attach or detach on the pinned peer during the audit fails it (exit 4), and
 // the nonce is re-checked inside the page before and after axe.run.
+const A11Y_MISMATCH = 'bridge: frame count mismatch, some frames may be unaudited';
 async function accessibilityAuditBridge(ctx: Ctx, tags: string[], url: string | null): Promise<unknown> {
   const bridge = verbBridge(ctx);
   if (url) {
+    markDelivered();
     clearSnapshotRefs(ctx, 'the tab navigated (accessibility --url)');
     await bridgeGoto(bridge, url);
   }
@@ -4954,9 +4971,7 @@ async function accessibilityAuditBridge(ctx: Ctx, tags: string[], url: string | 
     // contexts that were announced just before it), so when any frame has no
     // tracked default context, have Runtime re-announce every live one.
     if (frameIds.some((id) => !contexts.has(id))) {
-      contexts.clear();
-      await bridge.send('Runtime.disable').catch(() => undefined);
-      await bridge.send('Runtime.enable').catch(() => undefined);
+      await reannounceRuntime(ctx, bridge);
       const deadline = Date.now() + 1000;
       while (Date.now() < deadline && frameIds.some((id) => !contexts.has(id))) {
         await new Promise((r) => setTimeout(r, 25));
@@ -4981,7 +4996,7 @@ async function accessibilityAuditBridge(ctx: Ctx, tags: string[], url: string | 
     for (const f of frames) {
       attempted.push(f.uid);
       try {
-        const elementUrls = await evalIn(f.uid, `(() => { const w = window; w.__ghaxAxeNonce = ${J(nonce)}; w.__ghaxAxePrev = { had: Object.prototype.hasOwnProperty.call(w, 'axe'), val: w.axe }; w.__ghaxAxeBuf = []; return [...document.querySelectorAll('iframe, frame')].map((e) => e.src || 'about:blank'); })()`) as string[];
+        const elementUrls = await evalIn(f.uid, `(() => { const w = window; w.__ghaxAxeNonce = ${J(nonce)}; w.__ghaxAxePrev = { had: Object.prototype.hasOwnProperty.call(w, 'axe'), val: w.axe }; w.__ghaxAxeBuf = []; const out = []; const seen = (r) => { for (const e of r.querySelectorAll('iframe, frame')) out.push(e.src || 'about:blank'); for (const h of r.querySelectorAll('*')) if (h.shadowRoot) seen(h.shadowRoot); }; seen(document); return out; })()`) as string[];
         const known = [...f.childUrls];
         const unmatched = (elementUrls ?? []).filter((u) => {
           const i = known.indexOf(u);
@@ -4991,6 +5006,11 @@ async function accessibilityAuditBridge(ctx: Ctx, tags: string[], url: string | 
         });
         const surplus = (elementUrls ?? []).length - f.childUrls.length;
         for (let i = 0; i < surplus; i++) skippedFrames.push({ url: unmatched[i] ?? '', reason: 'bridge: iframes not audited' });
+        // Fewer reachable elements than frame-tree children: some live in
+        // closed shadow roots, so the cross-origin count can't be reconciled.
+        if (surplus < 0 && !skippedFrames.some((x) => x.reason === A11Y_MISMATCH)) {
+          skippedFrames.push({ url: '', reason: A11Y_MISMATCH });
+        }
         for (let i = 0; i < src.length; i += A11Y_CHUNK) {
           await evalIn(f.uid, `window.__ghaxAxeBuf.push(${J(src.slice(i, i + A11Y_CHUNK))}), true`);
         }

@@ -2478,6 +2478,8 @@ c('qa --accessibility adds a per-page summary and exits 1 on serious violations'
   const page = (body: string) => `<!doctype html><html lang="en"><head><title>t</title></head><body><main><h1>t</h1>${body}</main></body></html>`;
   const server = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html' });
+    // /locked pins the injection nonce slot, so the audit errors for that page.
+    if (req.url === '/locked') { res.end(page(`<script>Object.defineProperty(window, '__ghaxAxeNonce', { value: 'x', writable: false, configurable: false });</script>`)); return; }
     res.end(req.url === '/bad' ? page('<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">') : page(''));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -2498,7 +2500,14 @@ c('qa --accessibility adds a per-page summary and exits 1 on serious violations'
     const pr = JSON.parse(fs.readFileSync(outPath, 'utf-8')) as R;
     assert(plain.exitCode === 0 && pr.pages[0].accessibility === undefined, 'qa without the flag must not audit');
     const badTags = await run(['qa', '--accessibility', '--tags', 'bogus', '--url', `${base}/good`, '--out', outPath, '--no-screenshots'], { allowFailure: true });
-    assert(badTags.exitCode === 1 && /bogus/.test(badTags.stderr), `bad tags exit ${badTags.exitCode}: ${badTags.stderr.slice(-200)}`);
+    // Per-page audit error: zeroed violations keys, error set, page not counted ok.
+    const errRun = await run(['qa', '--accessibility', '--url', `${base}/locked`, '--out', outPath, '--no-screenshots'], { allowFailure: true });
+    const er = JSON.parse(fs.readFileSync(outPath, 'utf-8')) as R & { urlsOk: number };
+    const ea = er.pages[0].accessibility as { error?: string; violations: Record<string, number> } | undefined;
+    assert(errRun.exitCode === 4 && er.urlsOk === 0 && !!ea?.error, `audit error run: exit ${errRun.exitCode} urlsOk ${er.urlsOk} ${JSON.stringify(ea)}`);
+    assert(['critical', 'serious', 'moderate', 'minor', 'unknown'].every((k) => ea!.violations[k] === 0), `error violations keys: ${JSON.stringify(ea!.violations)}`);
+    assert(!/✓/.test(errRun.stderr), `error page must not show a tick: ${errRun.stderr.slice(-200)}`);
+    assert(badTags.exitCode === 2 && /bogus/.test(badTags.stderr), `bad tags exit ${badTags.exitCode}: ${badTags.stderr.slice(-200)}`);
   } finally {
     if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
     server.closeAllConnections?.();

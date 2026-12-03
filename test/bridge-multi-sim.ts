@@ -1794,6 +1794,24 @@ async function main(): Promise<void> {
     });
   });
 
+  await test('all: console/exception events replayed by a Runtime re-announce are dropped, live ones kept', async () => {
+    await withPageState(async ({ a, sink }) => {
+      const st = () => sink.bridgePeers.get('inst-a')!;
+      const old = (Date.now() - 5000) / 1000;
+      a.send({ type: 'event', method: 'Runtime.consoleAPICalled', params: { type: 'error', timestamp: old, args: [{ value: 'orig' }] } });
+      await until(() => sink.consoleBuf.toArray().length === 1, 'original entry');
+      // The daemon's re-announce opens the cutoff window; V8 then replays stored events.
+      st().replayCutoff = Date.now();
+      a.send({ type: 'event', method: 'Runtime.consoleAPICalled', params: { type: 'error', timestamp: old, args: [{ value: 'orig' }] } });
+      a.send({ type: 'event', method: 'Runtime.exceptionThrown', params: { timestamp: old, exceptionDetails: { text: 'boom' } } });
+      a.send({ type: 'event', method: 'Runtime.consoleAPICalled', params: { type: 'error', timestamp: (Date.now() + 1000) / 1000, args: [{ value: 'live' }] } });
+      await until(() => sink.consoleBuf.toArray().some((e) => e.text === 'live'), 'live entry');
+      st().replayCutoff = null;
+      const texts = sink.consoleBuf.toArray().map((e) => e.text);
+      assert(texts.length === 2 && texts[0] === 'orig' && texts[1] === 'live', `replays must be dropped: ${JSON.stringify(texts)}`);
+    });
+  });
+
   await test('all: a non-active peer\'s frameNavigated leaves refs and A\'s state alone; A\'s clears refs', async () => {
     await withPageState(async ({ bridge, a, b, sink, refClears }) => {
       a.send({ type: 'event', method: 'Page.frameNavigated', params: { frame: { id: 'A-main' } } });

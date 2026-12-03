@@ -52,10 +52,14 @@ export interface PeerPageState {
   lastLoadAt: number;
   // requestId → entry, for requests still in flight.
   networkRequests: Map<string, NetworkEntry>;
+  // While a Runtime.disable/enable re-announce is in flight, V8 replays the
+  // stored console/exception events; those carry timestamps <= this cutoff
+  // and are dropped (they were already recorded the first time).
+  replayCutoff: number | null;
 }
 
 export function newPeerPageState(): PeerPageState {
-  return { mainFrameId: null, contexts: new Map(), lastLoadAt: 0, networkRequests: new Map() };
+  return { mainFrameId: null, contexts: new Map(), lastLoadAt: 0, networkRequests: new Map(), replayCutoff: null };
 }
 
 type Listener = (entry: unknown) => void;
@@ -206,6 +210,10 @@ export function wireBridgePageEvents(bridge: Bridge, sink: BridgePageSink, hooks
     }
     if (ev.method === 'Page.loadEventFired') {
       st.lastLoadAt = Date.now();
+      return;
+    }
+    if ((ev.method === 'Runtime.consoleAPICalled' || ev.method === 'Runtime.exceptionThrown')
+      && st.replayCutoff !== null && bridgeTimestamp(p.timestamp) <= st.replayCutoff) {
       return;
     }
     if (ev.method === 'Runtime.consoleAPICalled') {

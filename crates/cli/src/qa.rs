@@ -62,11 +62,20 @@ struct QaAccessibility {
     incomplete: u64,
     /// True when a serious or critical rule was violated.
     failed: bool,
+    /// Frames the audit could not reach (cross-origin or detached), with reasons.
+    skipped_frames: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 
 const IMPACTS: [&str; 5] = ["critical", "serious", "moderate", "minor", "unknown"];
+
+fn zero_violations() -> serde_json::Map<String, Value> {
+    IMPACTS
+        .iter()
+        .map(|k| ((*k).to_string(), Value::from(0u64)))
+        .collect()
+}
 
 fn summarize_accessibility(data: &Value) -> QaAccessibility {
     let mut counts = [0u64; 5];
@@ -97,6 +106,11 @@ fn summarize_accessibility(data: &Value) -> QaAccessibility {
             .and_then(Value::as_u64)
             .unwrap_or(0),
         failed: data.get("failed").and_then(Value::as_bool).unwrap_or(false),
+        skipped_frames: data
+            .get("skippedFrames")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
         error: None,
     }
 }
@@ -540,9 +554,10 @@ pub fn cmd_qa(cfg: &Config, parsed: &Parsed) -> Result<i32> {
                                 && re.exit_code == Some(2)
                             {
                                 eprintln!("qa: {re}");
-                                return Ok(EXIT_USAGE);
+                                return Ok(2);
                             }
                             Some(QaAccessibility {
+                                violations: zero_violations(),
                                 error: Some(e.to_string()),
                                 ..Default::default()
                             })
@@ -568,12 +583,22 @@ pub fn cmd_qa(cfg: &Config, parsed: &Parsed) -> Result<i32> {
                 let a11y_tag = match &a11y {
                     Some(a) if a.error.is_some() => ", accessibility audit failed".to_string(),
                     Some(a) => format!(
-                        ", accessibility: {} critical, {} serious",
-                        a.violations["critical"], a.violations["serious"]
+                        ", accessibility: {} critical, {} serious{}",
+                        a.violations["critical"],
+                        a.violations["serious"],
+                        if a.skipped_frames.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", {} frames not audited", a.skipped_frames.len())
+                        }
                     ),
                     None => String::new(),
                 };
-                eprintln!("  ✓ {ref_count} refs{err_tag}{net_tag}{a11y_tag}");
+                let a11y_errored = a11y.as_ref().is_some_and(|a| a.error.is_some());
+                eprintln!(
+                    "  {} {ref_count} refs{err_tag}{net_tag}{a11y_tag}",
+                    if a11y_errored { "✗" } else { "✓" }
+                );
 
                 QaPageReport {
                     url: url.clone(),
@@ -596,7 +621,11 @@ pub fn cmd_qa(cfg: &Config, parsed: &Parsed) -> Result<i32> {
             .console_errors
             .iter()
             .any(|e| e.text.starts_with("[qa] "));
-        if !had_nav_error {
+        let a11y_audit_failed = page_entry
+            .accessibility
+            .as_ref()
+            .is_some_and(|a| a.error.is_some());
+        if !had_nav_error && !a11y_audit_failed {
             report.urls_ok += 1;
         }
         report.pages.push(page_entry);
