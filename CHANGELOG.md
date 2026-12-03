@@ -6,7 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-_No changes yet._
+### Fixed
+
+- `ghax attach --launch` no longer auto-picks a CDP port in 9223-9232. Scratch browsers parked there held every bridge port, so `ghax attach --extension` failed with "no free port" and nobody could reach the real browser. Auto-pick now jumps from 9222 to 9233 and up. An explicit `--port` is still honored.
 
 ## [0.20.1] - 2026-12-03
 ### Fixed
