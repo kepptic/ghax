@@ -7,7 +7,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
-- `ghax a11y [--tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa] [--url u] [--json]` runs axe-core (vendored, unmodified v4.14.1, MPL-2.0, under `vendor/axe-core/`) in the active page and returns slim `violations` / `incomplete` lists with counts. Exits 1 only when a violation is serious or critical; `incomplete` never fails. Always injects the vendored axe (a page's own `window.axe` is saved and restored, never trusted), into every frame, so same-origin iframes are audited; unreachable frames are listed in `skippedFrames`; output carries `axeVersion` and `ruleCount`; unknown `--tags` is a usage error (exit 2). Not available over the bridge. Follow-up: `qa --a11y`.
+- `ghax a11y [--tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa] [--url u] [--json]` runs axe-core (vendored, unmodified v4.14.1, MPL-2.0, under `vendor/axe-core/`) in the active page and returns slim `violations` / `incomplete` lists with counts. Exits 1 only when a violation is serious or critical; `incomplete` never fails. Always injects the vendored axe (a page's own `window.axe` is saved and restored, never trusted), into every frame, so same-origin iframes are audited; unreachable frames are listed in `skippedFrames`; output carries `axeVersion` and `ruleCount`; each `--tags` value is checked on its own and any unknown one is a usage error (exit 2); a navigation, frame attach or detach during the audit fails it with exit 4 ("page changed during a11y audit") instead of reporting a false clean; the page's `window.axe` is restored even on errors. CDP only, not available over the bridge. Follow-up: `qa --a11y`.
 
 ## [0.17.7] - 2026-12-03
 ### Fixed

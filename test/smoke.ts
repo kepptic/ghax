@@ -1671,6 +1671,8 @@ c('a11y ignores a page stub window.axe, survives <div id="axe">, audits iframes,
     '/frame': page('<iframe src="/inner"></iframe>'),
     '/inner': page(img),
     '/clean': page(''),
+    '/churn': page('<iframe src="/churning"></iframe>'),
+    '/churning': page('<script>setTimeout(()=>location.reload(),50)</script>'),
   };
   const server = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html' });
@@ -1692,6 +1694,10 @@ c('a11y ignores a page stub window.axe, survives <div id="axe">, audits iframes,
     assert(stubKept.stdout.trim().replace(/"/g, '') === '0', `page stub not restored: ${stubKept.stdout}`);
     const bad = await run(['a11y', '--tags', 'bogus', '--json'], { allowFailure: true });
     assert(bad.exitCode === 2, `bogus tags exit ${bad.exitCode}`);
+    const mixed = await run(['a11y', '--url', `${base}/clean`, '--tags', 'wcag2a,bogus', '--json'], { allowFailure: true });
+    assert(mixed.exitCode === 2 && /bogus/.test(mixed.stderr + mixed.stdout), `mixed tags exit ${mixed.exitCode}: ${mixed.stderr}`);
+    const churn = await run(['a11y', '--url', `${base}/churn`, '--json'], { allowFailure: true });
+    assert(churn.exitCode === 4 && /page changed during a11y audit/.test(churn.stderr + churn.stdout), `churn exit ${churn.exitCode}: ${churn.stderr}${churn.stdout.slice(0, 200)}`);
     const bare = await run(['a11y', '--tags'], { allowFailure: true });
     assert(bare.exitCode === 2, `bare --tags exit ${bare.exitCode}`);
   } finally {

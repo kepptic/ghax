@@ -4779,12 +4779,13 @@ function slimAxeRules(rules: A11yRule[]) {
 // is stashed, the vendored copy replaces it, and the prior value is restored.
 type A11yFrame = ReturnType<Page['frames']>[number];
 
-async function injectAxe(frame: A11yFrame, src: string): Promise<void> {
-  await frame.evaluate(() => {
+async function injectAxe(frame: A11yFrame, src: string, nonce: string): Promise<void> {
+  await frame.evaluate((n: string) => {
     const w = window as any;
+    w.__ghaxAxeNonce = n;
     w.__ghaxAxePrev = { had: Object.prototype.hasOwnProperty.call(w, 'axe'), val: w.axe };
     w.__ghaxAxeBuf = [];
-  });
+  }, nonce);
   for (let i = 0; i < src.length; i += A11Y_CHUNK) {
     await frame.evaluate((c: string) => { (window as any).__ghaxAxeBuf.push(c); }, src.slice(i, i + A11Y_CHUNK));
   }
@@ -4799,14 +4800,18 @@ async function injectAxe(frame: A11yFrame, src: string): Promise<void> {
   });
 }
 
-async function restoreAxe(frame: A11yFrame): Promise<void> {
-  await frame.evaluate(() => {
+// Only touches frames still carrying this run's nonce, so a page that
+// navigated mid-audit never loses its own window.axe.
+async function restoreAxe(frame: A11yFrame, nonce: string): Promise<void> {
+  await frame.evaluate((n: string) => {
     const w = window as any;
+    if (w.__ghaxAxeNonce !== n) return;
+    delete w.__ghaxAxeNonce;
     const prev = w.__ghaxAxePrev;
     delete w.__ghaxAxePrev;
     delete w.axe;
     if (prev && prev.had) w.axe = prev.val;
-  });
+  }, nonce);
 }
 
 register('a11y', async (ctx, _args, opts) => {
@@ -4822,29 +4827,56 @@ register('a11y', async (ctx, _args, opts) => {
     await page.goto(opts.url, { waitUntil: 'load' });
   }
   const src = axeSource();
+  const nonce = `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
   const injected: A11yFrame[] = [];
+  const attempted: A11yFrame[] = [];
   const skippedFrames: Array<{ url: string; reason: string }> = [];
-  for (const f of page.frames()) {
-    if (f.isDetached()) { skippedFrames.push({ url: f.url(), reason: 'detached' }); continue; }
-    try {
-      await injectAxe(f, src);
-      injected.push(f);
-    } catch (e) {
-      skippedFrames.push({ url: f.url(), reason: (e as Error).message.split('\n')[0] });
-    }
-  }
-  const top = page.mainFrame();
+  // A navigation, attach or detach between injection and the end of axe.run
+  // can yield a false clean (the new page's own axe, or a child frame axe
+  // silently drops), so any such event fails the audit.
+  let changedIn: string | null = null;
+  const onChange = (f: A11yFrame) => { if (changedIn === null) changedIn = f.url() || 'about:blank'; };
+  page.on('framenavigated', onChange);
+  page.on('frameattached', onChange);
+  page.on('framedetached', onChange);
+  const changedError = () => new DaemonError(`a11y: page changed during a11y audit (navigation in ${changedIn}) — re-run`, 4);
   try {
+    for (const f of page.frames()) {
+      if (f.isDetached()) { skippedFrames.push({ url: f.url(), reason: 'detached' }); continue; }
+      attempted.push(f);
+      try {
+        await injectAxe(f, src, nonce);
+        injected.push(f);
+      } catch (e) {
+        skippedFrames.push({ url: f.url(), reason: (e as Error).message.split('\n')[0] });
+      }
+    }
+    const top = page.mainFrame();
+    if (changedIn !== null) throw changedError();
     if (!injected.includes(top)) throw new DaemonError('a11y: could not inject axe-core into the top frame', 4);
-    const raw = await top.evaluate(async (runTags: string[]) => {
-      const axe = (window as any).axe;
-      const ruleCount = axe.getRules(runTags).length;
-      if (ruleCount === 0) return { ruleCount, axeVersion: axe.version as string };
-      const r = await axe.run(document, { runOnly: { type: 'tag', values: runTags } });
-      return { ruleCount, axeVersion: axe.version as string, url: location.href, violations: r.violations, incomplete: r.incomplete };
-    }, tags) as { ruleCount: number; axeVersion: string; url?: string; violations?: A11yRule[]; incomplete?: A11yRule[] };
-    if (raw.ruleCount === 0) {
-      throw new DaemonError(`a11y: no axe rules match --tags ${tags.join(',')} (try wcag2a, wcag2aa, wcag21aa, wcag22aa, best-practice)`, 2);
+    let raw: { stale?: boolean; unknownTags?: string[]; ruleCount: number; axeVersion: string; url?: string; violations?: A11yRule[]; incomplete?: A11yRule[] };
+    try {
+      raw = await top.evaluate(async ([runTags, n]: [string[], string]) => {
+        const w = window as any;
+        if (w.__ghaxAxeNonce !== n) return { stale: true, ruleCount: 0, axeVersion: '' };
+        const axe = w.axe;
+        const unknownTags = runTags.filter((t) => axe.getRules([t]).length === 0);
+        if (unknownTags.length) return { unknownTags, ruleCount: 0, axeVersion: axe.version as string };
+        const ruleCount = axe.getRules(runTags).length;
+        const r = await axe.run(document, { runOnly: { type: 'tag', values: runTags } });
+        if (w.__ghaxAxeNonce !== n) return { stale: true, ruleCount: 0, axeVersion: '' };
+        return { ruleCount, axeVersion: axe.version as string, url: location.href, violations: r.violations, incomplete: r.incomplete };
+      }, [tags, nonce] as [string[], string]);
+    } catch (e) {
+      if (changedIn !== null) throw changedError();
+      throw e;
+    }
+    if (raw.unknownTags?.length) {
+      throw new DaemonError(`a11y: unknown --tags ${raw.unknownTags.join(',')} (try wcag2a, wcag2aa, wcag21aa, wcag22aa, best-practice)`, 2);
+    }
+    if (raw.stale || changedIn !== null) {
+      if (changedIn === null) changedIn = page.url();
+      throw changedError();
     }
     const violations = slimAxeRules(raw.violations ?? []);
     const incomplete = slimAxeRules(raw.incomplete ?? []);
@@ -4860,7 +4892,12 @@ register('a11y', async (ctx, _args, opts) => {
       failed: violations.some((v) => v.impact === 'serious' || v.impact === 'critical'),
     };
   } finally {
-    for (const f of injected) await restoreAxe(f).catch(() => {});
+    page.off('framenavigated', onChange);
+    page.off('frameattached', onChange);
+    page.off('framedetached', onChange);
+    for (const f of attempted) {
+      try { await restoreAxe(f, nonce); } catch { /* frame detached or navigated away */ }
+    }
   }
 });
 
