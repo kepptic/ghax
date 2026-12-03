@@ -6,7 +6,14 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-_No changes yet._
+### Added
+
+- **Bridge over Chrome native messaging.** The extension now finds daemons through a native host, `com.kepptic.ghax` (`dist/ghax-native-host.mjs`), instead of dialling 9223-9262: one `chrome.runtime.connectNative` channel, over which the host lists the bridge daemons in the daemon registry (`~/.ghax/daemons`) and relays each daemon's WebSocket frames, split under Chrome's 1 MiB message cap. The daemon-side protocol (hello, pairing, dispositions) is unchanged, and daemons still bind in 9223-9262, so an extension that still scans keeps finding them. Before relaying the extension's hello the host checks the listener is the registered daemon: it answers a random challenge with an HMAC over a per-daemon nonce kept in its 0600 registry entry, so a process that took a dead daemon's port never sees the pairing token. Frames are split by encoded UTF-8 size. `npm run install-link` and `install-release.sh` write the launcher and the host manifests for Chrome, Edge and Chromium (macOS and Linux), allowing the extension id of the dir they install (`--extension-dir`) plus any ghax bridge found in browser profiles. `ghax-native-host.mjs --uninstall` removes them. `ghax version --full` warns when the launcher's node binary is gone. The registry dir is refused if it is a symlink or another user's, and tightened to 0700. The extension gains the `nativeMessaging` permission: reload it after updating.
+- `ghax version --full` and `ghax bridge instances` show the transport (`via native` / `via scan`); `hello` carries `transport`.
+
+### Changed
+
+- The 9223-9262 port scan stays as the fallback when `connectNative` fails (host not installed, Windows) and will be removed in a later release.
 
 ## [0.20.3] - 2026-12-03
 ### Fixed

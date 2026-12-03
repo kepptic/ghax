@@ -22,7 +22,7 @@
 // Never read the real machine's browser profiles: names come from hello only.
 process.env.GHAX_BROWSER_PROFILE_ROOTS = '';
 import { WebSocket, WebSocketServer } from 'ws';
-import { readFileSync, mkdtempSync, rmSync } from 'fs';
+import { readFileSync, mkdtempSync, rmSync, statSync } from 'fs';
 import { spawn, type ChildProcess } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
@@ -30,7 +30,9 @@ import { fileURLToPath } from 'url';
 import { Bridge, BridgeInterrupted, BRIDGE_PORT_RANGE } from '../src/bridge';
 import { PeerRegistry, type ProfileAnswer } from '../src/bridge-peers';
 import { readBridgeInventory } from '../src/browser-profiles';
-import { chmodSync, mkdirSync, writeFileSync } from 'fs';
+import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
+import { ChunkAssembler, FrameDecoder, encodeFrame, listLiveDaemons, nativeProof } from '../src/native-messaging';
+import { registerDaemon } from '../src/config';
 import { waitForTargetPage } from '../src/target-match';
 import { CircularBuffer, type ConsoleEntry, type NetworkEntry } from '../src/buffers';
 import {
@@ -2690,6 +2692,204 @@ async function main(): Promise<void> {
       assert(!r.ok && /--force/.test(String(r.error)), `stale ownership must not skip --force: ${JSON.stringify(r)}`);
       assert(edgeExt.tabs.some((t) => t.id === num), `${ea}: user tab survives`);
     });
+  });
+
+  // ─── Native messaging transport (docs/design/plan/12-native-messaging.md) ──
+  // The real host process (dist/ghax-native-host.mjs), spoken to over stdio the
+  // way Chrome does, relaying to real Bridge instances found in a temp registry.
+
+  /** A fake browser end of the native channel: spawns the host, frames stdio. */
+  class NativeChannel {
+    readonly child: ChildProcess;
+    readonly msgs: any[] = [];
+    private readonly decoder = new FrameDecoder();
+    readonly assembler = new ChunkAssembler();
+    readonly frames = new Map<number, string[]>();
+    constructor(registry: string) {
+      this.child = spawn(process.execPath, [path.join(root, 'dist/ghax-native-host.mjs'), 'chrome-extension://' + 'a'.repeat(32) + '/'], {
+        env: { ...process.env, GHAX_DAEMON_REGISTRY: registry },
+        stdio: ['pipe', 'pipe', 'ignore'],
+      });
+      this.child.stdout!.on('data', (b: Buffer) => {
+        for (const m of this.decoder.push(b) as any[]) {
+          this.msgs.push(m);
+          if (m.type === 'message') {
+            const whole = this.assembler.push(m);
+            if (whole !== null) {
+              const list = this.frames.get(m.sid) ?? [];
+              list.push(whole);
+              this.frames.set(m.sid, list);
+            }
+          }
+        }
+      });
+    }
+    post(msg: unknown): void {
+      this.child.stdin!.write(encodeFrame(msg));
+    }
+    last(type: string, pred: (m: any) => boolean = () => true): any {
+      return [...this.msgs].reverse().find((m) => m.type === type && pred(m));
+    }
+    async exit(): Promise<number | null> {
+      const done = new Promise<number | null>((r) => this.child.once('exit', (code) => r(code)));
+      this.child.stdin!.end();
+      return done;
+    }
+  }
+
+  const NONCE = 'f'.repeat(64);
+  function writeEntry(registry: string, pid: number, bridgePort: number, bridgeNonce = NONCE): void {
+    registerDaemon({
+      pid, port: 1, stateFile: `/tmp/ghax-${pid}.json`, cwd: '/', browserKind: 'chrome',
+      bridgePort, bridgeNonce, startedAt: new Date().toISOString(),
+    }, registry);
+  }
+  // A plain ws server that answers the host's nonce challenge like a daemon would.
+  function answerChallenges(ws: WebSocket, nonce = NONCE): void {
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.type === 'native-challenge') ws.send(JSON.stringify({ type: 'native-proof', proof: nativeProof(nonce, m.challenge) }));
+    });
+  }
+
+  await test('native host: lists registered bridge daemons and relays a hello handshake to a real Bridge', async () => {
+    const registry = mkdtempSync(path.join(os.tmpdir(), 'ghax-nh-'));
+    const bridge = await Bridge.create(0, () => undefined, { graceMs: GRACE_MS, livenessMs: LIVENESS_MS, settleMs: SETTLE_MS, nativeNonce: NONCE });
+    const ch = new NativeChannel(registry);
+    try {
+      assert(bridge.port > 0, `port bound: ${bridge.port}`);
+      await until(() => !!ch.last('host-hello'), 'host-hello');
+      assert(ch.last('host-hello').protocol === 1, 'protocol 1');
+      writeEntry(registry, process.pid, bridge.port);
+      await until(() => !!ch.last('daemons', (m) => m.daemons.some((d: any) => d.port === bridge.port)), 'daemons list names the bridge');
+      ch.post({ type: 'connect', port: bridge.port, sid: 7 });
+      await until(() => !!ch.last('open', (m) => m.sid === 7), 'relay opened');
+      ch.post({
+        type: 'send', sid: 7,
+        data: JSON.stringify({ type: 'hello', agent: 'ghax-ext', version: '0.21.0', instanceId: 'inst-native', browser: 'edge', transport: 'native' }),
+      });
+      await until(() => (ch.frames.get(7) ?? []).some((f) => JSON.parse(f).type === 'hello-ack'), 'hello-ack relayed back');
+      const ack = JSON.parse((ch.frames.get(7) ?? []).find((f) => JSON.parse(f).type === 'hello-ack')!);
+      assert(ack.role === 'bound', `bound: ${JSON.stringify(ack)}`);
+      assert(bridge.extensionInfo?.transport === 'native', `daemon reports transport: ${JSON.stringify(bridge.extensionInfo)}`);
+      const inst = bridge.instances().find((i) => i.instanceId === 'inst-native');
+      assert(inst?.transport === 'native', `instances() carries transport: ${JSON.stringify(inst)}`);
+      // The daemon leaving the registry drops the relay and the listing.
+      unlinkSync(path.join(registry, `${process.pid}.json`));
+      await until(() => !!ch.last('closed', (m) => m.sid === 7), 'relay closed when the daemon left the registry', 4000);
+      await until(() => !!ch.last('daemons', (m) => m.daemons.length === 0), 'empty daemons list', 4000);
+      assert((await ch.exit()) === 0, 'host exits 0 when stdin closes');
+    } finally {
+      if (ch.child.exitCode === null) ch.child.kill();
+      bridge.close();
+      rmSync(registry, { recursive: true, force: true });
+    }
+  });
+
+  await test('native host: refuses unregistered ports and chunks frames over 1 MiB', async () => {
+    const registry = mkdtempSync(path.join(os.tmpdir(), 'ghax-nh-'));
+    const big = JSON.stringify({ type: 'event', method: 'Page.screencastFrame', params: { data: 'A'.repeat(3 * 1024 * 1024) } });
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise<void>((r) => wss.once('listening', () => r()));
+    const port = (wss.address() as { port: number }).port;
+    wss.on('connection', (ws) => {
+      answerChallenges(ws);
+      ws.on('message', (raw) => { if (JSON.parse(raw.toString()).type === 'native-challenge') ws.send(big); });
+    });
+    const ch = new NativeChannel(registry);
+    try {
+      await until(() => !!ch.last('host-hello'), 'host-hello');
+      ch.post({ type: 'connect', port, sid: 1 });
+      await until(() => !!ch.last('closed', (m) => m.sid === 1), 'unregistered port refused');
+      assert(!ch.last('open', (m) => m.sid === 1), 'never opened');
+      writeEntry(registry, process.pid, port);
+      ch.post({ type: 'connect', port, sid: 2 });
+      await until(() => (ch.frames.get(2) ?? []).length === 1, 'big frame reassembled', 5000);
+      assert(ch.frames.get(2)![0] === big, 'byte-identical after reassembly');
+      const pieces = ch.msgs.filter((m) => m.type === 'message' && m.sid === 2);
+      assert(pieces.length > 1 && pieces.every((m) => encodeFrame(m).length < 1024 * 1024), `pieces: ${pieces.length}`);
+      // A stale relay closing must not touch its replacement on the same port.
+      ch.post({ type: 'connect', port, sid: 3 });
+      await until(() => !!ch.last('open', (m) => m.sid === 3), 'second relay open');
+      ch.post({ type: 'close', sid: 2 });
+      await until(() => !!ch.last('closed', (m) => m.sid === 2), 'old relay closed');
+      await sleep(100);
+      assert(!ch.last('closed', (m) => m.sid === 3), 'replacement relay untouched');
+    } finally {
+      await ch.exit().catch(() => null);
+      wss.close();
+      rmSync(registry, { recursive: true, force: true });
+    }
+  });
+
+  await test('native host: a stale entry pointing at a non-ghax listener never gets the hello', async () => {
+    const registry = mkdtempSync(path.join(os.tmpdir(), 'ghax-nh-'));
+    // Something else now holds the dead daemon's port: it either ignores the
+    // challenge or answers it with a wrong proof. Neither may see a hello.
+    const got: string[] = [];
+    const servers: WebSocketServer[] = [];
+    const ports: number[] = [];
+    for (const mode of ['silent', 'wrong'] as const) {
+      const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+      await new Promise<void>((r) => wss.once('listening', () => r()));
+      wss.on('connection', (ws) => {
+        if (mode === 'wrong') answerChallenges(ws, 'e'.repeat(64));
+        ws.on('message', (raw) => got.push(raw.toString()));
+      });
+      servers.push(wss);
+      ports.push((wss.address() as { port: number }).port);
+    }
+    const ch = new NativeChannel(registry);
+    try {
+      await until(() => !!ch.last('host-hello'), 'host-hello');
+      writeEntry(registry, process.pid, ports[0]!);
+      writeEntry(registry, process.ppid, ports[1]!);
+      await until(() => !!ch.last('daemons', (m) => m.daemons.length === 2), 'both listed');
+      const hello = JSON.stringify({ type: 'hello', agent: 'ghax-ext', version: '0.21.0', pairToken: 'secret' });
+      for (const [i, port] of ports.entries()) {
+        ch.post({ type: 'connect', port, sid: 10 + i });
+        ch.post({ type: 'send', sid: 10 + i, data: hello });
+      }
+      await until(() => !!ch.last('closed', (m) => m.sid === 11), 'wrong proof dropped');
+      await until(() => !!ch.last('closed', (m) => m.sid === 10), 'silent listener dropped after the proof timeout', 6000);
+      assert(!ch.last('open', (m) => m.sid === 10 || m.sid === 11), 'never reported open');
+      assert(got.every((f) => JSON.parse(f).type === 'native-challenge'), `listeners saw only challenges: ${got.join(' | ')}`);
+    } finally {
+      await ch.exit().catch(() => null);
+      for (const w of servers) w.close();
+      rmSync(registry, { recursive: true, force: true });
+    }
+  });
+
+  await test('daemon: binds in the scan window and registers a bridge nonce the host accepts', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'ghax-nh-d-'));
+    const base = reserveBase();
+    const child = spawn(process.execPath, [path.join(root, 'dist/ghax-daemon.mjs')], {
+      env: {
+        ...process.env, HOME: dir, XDG_CONFIG_HOME: '', GHAX_STATE_FILE: path.join(dir, 'ghax.json'),
+        GHAX_DAEMON_REGISTRY: path.join(dir, 'daemons'),
+        GHAX_BRIDGE: '1', GHAX_BRIDGE_PORT: String(base), GHAX_BROWSER_KIND: 'chrome',
+      },
+      stdio: 'ignore',
+    });
+    const ch = new NativeChannel(path.join(dir, 'daemons'));
+    try {
+      let entries: ReturnType<typeof listLiveDaemons> = [];
+      await until(() => (entries = listLiveDaemons(path.join(dir, 'daemons'))).length === 1, 'daemon registered', 10000);
+      const p = entries[0]!.port;
+      assert(p >= base && p < base + BRIDGE_PORT_RANGE, `scan window: ${p}`);
+      assert(/^[0-9a-f]{64}$/.test(entries[0]!.nonce), 'nonce registered');
+      const mode = statSync(path.join(dir, 'daemons', `${entries[0]!.pid}.json`)).mode & 0o777;
+      assert(mode === 0o600, `entry mode ${mode.toString(8)}`);
+      await until(() => !!ch.last('daemons', (m) => m.daemons.some((d: any) => d.port === p)), 'host lists it');
+      ch.post({ type: 'connect', port: p, sid: 1 });
+      await until(() => !!ch.last('open', (m) => m.sid === 1), 'real daemon passes the nonce check', 5000);
+    } finally {
+      await ch.exit().catch(() => null);
+      child.kill('SIGTERM');
+      await new Promise((r) => child.once('exit', r));
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   console.log();

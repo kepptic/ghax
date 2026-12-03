@@ -126,6 +126,8 @@ function render(status) {
   for (const conn of live) list.appendChild(renderRow(conn));
   emptyEl.textContent = live.length
     ? ''
+    : status?.transport === 'native'
+    ? 'No ghax daemon registered with the native host. Run `ghax attach --extension`.'
     : `No ghax daemon found on ports ${status?.basePort ?? 9223}–${(status?.basePort ?? 9223) + (status?.portRange ?? 40) - 1}. Run \`ghax attach --extension\`.`;
 }
 

@@ -15,6 +15,11 @@ Connection:
                                   #   waiting for one to connect, then exits 2 with
                                   #   BRIDGE_NO_CANDIDATE at the attach timeout.
                                   #   Both list each browser seen.
+                                  #   Transport: native messaging host
+                                  #   (com.kepptic.ghax, set up by install-link)
+                                  #   finds daemons via ~/.ghax/daemons; no
+                                  #   host → the extension scans :9223-9262.
+                                  #   Daemons bind in that window either way.
          [--headless] [--load-extension <path>] [--data-dir <path>]
          [--capture-bodies[=<url-glob>]] [--verbose] [--name <label>]
          [--takeover] [--json]

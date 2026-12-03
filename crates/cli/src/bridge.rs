@@ -112,13 +112,20 @@ fn cmd_bridge_instances(cfg: &Config, parsed: &Parsed) -> Result<i32> {
             .get("replacedCount")
             .and_then(|v| v.as_i64())
             .unwrap_or(0);
+        // 'native' | 'scan'; absent from pre-v0.21 extensions.
+        let via = inst
+            .get("transport")
+            .and_then(|v| v.as_str())
+            .filter(|t| !t.is_empty())
+            .map(|t| format!("  via {t}"))
+            .unwrap_or_default();
         let label_part = if label.is_empty() {
             String::new()
         } else {
             format!(" \"{label}\"")
         };
         println!(
-            "{marker} {role:<6} {browser}·{short}{label_part}  {tab}  {}  hello×{hellos}{}",
+            "{marker} {role:<6} {browser}·{short}{label_part}  {tab}  {}{via}  hello×{hellos}{}",
             if connected { "connected" } else { "offline" },
             if replaced > 0 {
                 format!(" replaced×{replaced}")

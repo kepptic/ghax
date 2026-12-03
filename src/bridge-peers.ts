@@ -110,6 +110,8 @@ export interface BridgeInstance {
   version: string;
   gitSha: string;
   buildDate: string;
+  /** hello.transport: how the extension reached this daemon (native host or port scan); "" from older extensions. */
+  transport: string;
   role: PeerRole;
   connected: boolean;
   controlledTabId: number | null;
@@ -146,6 +148,8 @@ export interface Peer {
   version: string;
   gitSha: string;
   buildDate: string;
+  /** hello.transport: how the extension reached this daemon (native host or port scan); "" from older extensions. */
+  transport: string;
   ws: WebSocket | null;
   role: PeerRole;
   lastHelloAt: number;
@@ -490,6 +494,7 @@ export class PeerRegistry {
       version: p.version,
       gitSha: p.gitSha,
       buildDate: p.buildDate,
+      transport: p.transport,
       role: p.role,
       connected: p.ws?.readyState === WebSocket.OPEN,
       controlledTabId: p.controlledTabId,
@@ -634,12 +639,13 @@ export class PeerRegistry {
     // change. 'unknown' is the same sentinel build-info.ts/build.rs use.
     const gitSha = typeof msg.gitSha === 'string' && msg.gitSha ? msg.gitSha : 'unknown';
     const buildDate = typeof msg.buildDate === 'string' && msg.buildDate ? msg.buildDate : 'unknown';
+    const transport = msg.transport === 'native' || msg.transport === 'scan' ? msg.transport : '';
 
     let peer = this.peers.get(instanceId);
     if (!peer) {
       peer = {
         instanceId, browser, label: '', profile: '', profileSource: 'none', labelledFull: '', autoFull: '', extensionId,
-        profileRoot: '', profileDir: '', lookupNote: '', brandVersion, version, gitSha, buildDate,
+        profileRoot: '', profileDir: '', lookupNote: '', brandVersion, version, gitSha, buildDate, transport,
         ws: null, role: 'parked',
         lastHelloAt: 0, lastFrameAt: Date.now(),
         helloCount: 0, replacedCount: 0, controlledTabId: null,
@@ -680,6 +686,7 @@ export class PeerRegistry {
     peer.version = version;
     peer.gitSha = gitSha;
     peer.buildDate = buildDate;
+    peer.transport = transport;
     peer.helloCount++;
     peer.lastHelloAt = Date.now();
     peer.lastFrameAt = Date.now();

@@ -100,6 +100,8 @@ fi
 
 # ── 5. Install ───────────────────────────────────────────────────────
 echo "▸ scripts/install-link.sh"
+# install-link registers the native host for $REPO_ROOT/extension
+# (--extension-dir), the extension reloaded below.
 bash "$REPO_ROOT/scripts/install-link.sh"
 
 # ── 6. Bridge extension reload ───────────────────────────────────────

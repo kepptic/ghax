@@ -58,7 +58,7 @@ allow-dirty = ["ci"]
 # requires it. Direct-download users see this documented in README.
 # The Rust CLI discovers the daemon via: (1) path relative to argv[0], (2)
 # ~/.ghax/daemon/ghax-daemon.mjs, (3) GHAX_DAEMON_BUNDLE env var.
-include = ["dist/ghax-daemon.mjs", "vendor/axe-core/LICENSE", "vendor/axe-core/LICENSE-3RD-PARTY.txt"]
+include = ["dist/ghax-daemon.mjs", "dist/ghax-native-host.mjs", "vendor/axe-core/LICENSE", "vendor/axe-core/LICENSE-3RD-PARTY.txt"]
 
 # Pin the actions dist writes into release.yml to commit SHAs, so a
 # regenerate keeps them pinned (same versions as ci.yml where they overlap).

@@ -168,6 +168,45 @@ export interface DaemonRegistryEntry {
   startedAt: string;
   /** `ghax attach --name` / GHAX_AGENT: how other agents' `ghax tabs` name this one. */
   name?: string | null;
+  /**
+   * Bridge daemons only: a random secret the native host uses to check that the
+   * listener on `bridgePort` really is this daemon before it relays the
+   * extension's hello (src/native-messaging.ts nativeProof). The entry file is
+   * 0600 in a 0700 dir, so only this user can read it.
+   */
+  bridgeNonce?: string;
+}
+
+/**
+ * Why `dir` can't be trusted as the registry, or null when it can: it must be
+ * a real directory (not a symlink) owned by this user. Missing → null.
+ */
+export function registryDirProblem(dir: string): string | null {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(dir);
+  } catch {
+    return null;
+  }
+  if (st.isSymbolicLink()) return `${dir} is a symlink`;
+  if (!st.isDirectory()) return `${dir} is not a directory`;
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    return `${dir} is owned by uid ${st.uid}, not ${process.getuid()}`;
+  }
+  return null;
+}
+
+/**
+ * Create the registry dir (0700), or tighten an existing one to 0700. Throws
+ * when it is a symlink or someone else's: the entries carry bridge nonces.
+ */
+export function ensureRegistryDir(dir: string): void {
+  const before = registryDirProblem(dir);
+  if (before) throw new Error(`daemon registry refused: ${before}`);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const after = registryDirProblem(dir);
+  if (after) throw new Error(`daemon registry refused: ${after}`);
+  if ((fs.statSync(dir).mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
 }
 
 export function daemonRegistryDir(env: Record<string, string | undefined> = process.env): string {
@@ -180,7 +219,7 @@ export function registerDaemon(
   // Injectable so a test can observe where the bytes land first.
   writeFile: (f: string, data: string, opts: fs.WriteFileOptions) => void = fs.writeFileSync,
 ): string {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  ensureRegistryDir(dir);
   const file = path.join(dir, `${entry.pid}.json`);
   // Write beside the target and rename: readers (state.rs) must never see a
   // half-written entry, and the temp name is not `.json` so they skip it.

@@ -5373,6 +5373,7 @@ async function main() {
   const bridgePortBase = Number(process.env.GHAX_BRIDGE_PORT) || 9223;
   const bridgePortExplicit = process.env.GHAX_BRIDGE_PORT_EXPLICIT === '1';
   let bridgePort = bridgePortBase;
+  const bridgeNonce = crypto.randomBytes(32).toString('hex');
   if (!bridgeMode && (!cdpHttpUrl || !cdpBrowserUrl)) {
     console.error('ghax daemon: missing GHAX_CDP_HTTP_URL / GHAX_CDP_BROWSER_URL env');
     process.exit(4);
@@ -5417,9 +5418,13 @@ async function main() {
     // "any local process can drive the browser" gap; off unless requested.
     const pairCode = process.env.GHAX_BRIDGE_PAIR_CODE || null;
     let started: Bridge;
+    // Always bind in the 9223-9262 window so a scanning extension finds us; the
+    // native host finds us through the registry entry whatever the port, and
+    // checks we are us with this nonce (src/native-messaging.ts nativeProof).
     try {
       started = await Bridge.create(bridgePortBase, log, {
         ...(pairCode ? { pairCode } : {}),
+        nativeNonce: bridgeNonce,
         // An explicitly requested port must not silently land elsewhere.
         scan: !bridgePortExplicit,
       });
@@ -5857,6 +5862,7 @@ async function main() {
     cwd: process.cwd(),
     browserKind,
     bridgePort: bridgeMode ? bridgePort : null,
+    ...(bridgeMode ? { bridgeNonce } : {}),
     startedAt: new Date(ctx.startedAt).toISOString(),
     name: AGENT_NAME,
   });
