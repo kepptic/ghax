@@ -93,6 +93,18 @@ await build({
   },
 });
 
+// The native messaging host (src/native-host.ts): node builtins only, so it
+// needs no node_modules and can run from anywhere the browser starts it.
+await build({
+  entryPoints: [join(repoRoot, 'src', 'native-host.ts')],
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  outfile: join(repoRoot, 'dist', 'ghax-native-host.mjs'),
+  legalComments: 'none',
+  define: { __GHAX_BUILD__: JSON.stringify(info) },
+});
+
 console.log(
   `build-daemon: dist/ghax-daemon.mjs built — version=${info.version} gitSha=${info.gitSha} buildDate=${info.buildDate}`,
 );

@@ -107,6 +107,9 @@ bash "$REPO_ROOT/scripts/install-link.sh"
 # bridge port — it scans and auto-picks a free one, same as any second agent.
 mkdir -p "$HOME/.ghax"
 export GHAX_STATE_FILE="$HOME/.ghax/sync-local.json"
+# Bind in the 9223-9262 scan window even when the native host is installed:
+# the extension being reloaded here may predate it (v0.21) and only scan.
+export GHAX_BRIDGE_SCAN=1
 BIN="$BIN_PATH"
 
 # macOS has no `timeout`; coreutils' `gtimeout` is the same thing.

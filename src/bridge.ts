@@ -67,6 +67,8 @@ export interface BridgeExtensionInfo {
    * as "unknown" rather than a protocol violation. */
   gitSha?: string;
   buildDate?: string;
+  /** 'native' (native messaging host) or 'scan' (port scan); absent before v0.21. */
+  transport?: string;
 }
 
 /**
@@ -483,16 +485,20 @@ export class Bridge extends EventEmitter {
     log: (msg: string) => void = () => undefined,
     opts: BridgeOptions & { scan?: boolean } = {},
   ): Promise<Bridge> {
-    const range = opts.scan === false ? 1 : BRIDGE_PORT_RANGE;
+    // Port 0 = ephemeral: the OS picks a free port. Used with the native
+    // messaging transport, where the extension learns the port from the
+    // registry instead of scanning a fixed window (src/native-messaging.ts).
+    const range = opts.scan === false || port === 0 ? 1 : BRIDGE_PORT_RANGE;
     let lastErr: unknown = null;
     for (let candidate = port; candidate < port + range; candidate++) {
       try {
         const server = await listenOn(candidate);
-        if (candidate !== port) {
-          log(`bridge: port ${port} in use — bound ${candidate} instead`);
+        const bound = (server.address() as { port?: number } | null)?.port ?? candidate;
+        if (port !== 0 && bound !== port) {
+          log(`bridge: port ${port} in use — bound ${bound} instead`);
         }
         const { scan: _scan, ...rest } = opts;
-        return new Bridge(candidate, log, { ...rest, server });
+        return new Bridge(bound, log, { ...rest, server });
       } catch (err) {
         if ((err as NodeJS.ErrnoException)?.code !== 'EADDRINUSE') throw err;
         lastErr = err;
@@ -601,6 +607,7 @@ export class Bridge extends EventEmitter {
     const info: BridgeExtensionInfo = { agent: 'ghax-ext', version: p.version };
     if (p.gitSha && p.gitSha !== 'unknown') info.gitSha = p.gitSha;
     if (p.buildDate && p.buildDate !== 'unknown') info.buildDate = p.buildDate;
+    if (p.transport) info.transport = p.transport;
     return info;
   }
 

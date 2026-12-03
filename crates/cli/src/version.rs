@@ -179,7 +179,14 @@ pub fn cmd_version(parsed: &Parsed, cfg: &Config) -> Result<i32> {
                             (Some(s), Some(d)) => format!(" ({s} {d})"),
                             _ => String::new(),
                         };
-                        println!("  bridge extension: {ext_agent} v{v}{provenance}");
+                        // 'native' (native messaging host) or 'scan' (port
+                        // scan fallback); absent from pre-v0.21 extensions.
+                        let via = ext
+                            .and_then(|e| e.get("transport"))
+                            .and_then(|v| v.as_str())
+                            .map(|t| format!(" via {t}"))
+                            .unwrap_or_default();
+                        println!("  bridge extension: {ext_agent} v{v}{provenance}{via}");
                     }
                     None => println!("  bridge extension: (not connected)"),
                 }

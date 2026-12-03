@@ -127,6 +127,12 @@ BIN_TMP="$BIN_DIR/.ghax.tmp.$$"
 { cp "$INNER/ghax" "$BIN_TMP" && chmod +x "$BIN_TMP" && mv -f "$BIN_TMP" "$BIN_DIR/ghax"; } \
   || { rm -f "$BIN_TMP"; echo "install-release: cannot write $BIN_DIR/ghax. Set GHAX_BIN_DIR to a writable dir and re-run" >&2; exit 1; }
 cp "$INNER/ghax-daemon.mjs" "$SHARE_DIR/ghax-daemon.mjs"
+# Native messaging host (v0.21+ archives). Older archives lack it; the
+# extension then keeps using the port scan.
+if [ -f "$INNER/ghax-native-host.mjs" ]; then
+  cp "$INNER/ghax-native-host.mjs" "$SHARE_DIR/ghax-native-host.mjs"
+  node "$SHARE_DIR/ghax-native-host.mjs" --install || echo "install-release: native host install failed; the bridge falls back to the port scan" >&2
+fi
 
 # Bootstrap node_modules. The shared helper handles version-mismatch
 # detection too — so users who upgrade across a playwright bump get a

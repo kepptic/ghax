@@ -477,6 +477,31 @@ export function readBridgeInventory(
   return inv;
 }
 
+/**
+ * Ids of every unpacked ghax bridge install found in the browsers' profile
+ * data (Secure Preferences / Preferences), with the dir each was loaded from.
+ * Feeds the native host manifest's allowed_origins, so the id Chrome actually
+ * assigned is used even when the path hash would differ (symlinked checkout).
+ */
+export function bridgeExtensionIds(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): { id: string; path: string }[] {
+  const out = new Map<string, string>();
+  for (const root of profileRoots('', platform, env)) {
+    const ls = readJsonFile(path.join(root, 'Local State'), MAX_LOCAL_STATE_BYTES);
+    if (!ls.ok) continue;
+    const info = ls.value?.profile?.info_cache;
+    if (!info || typeof info !== 'object') continue;
+    for (const dir of Object.keys(info)) {
+      for (const [id, p] of unpackedExtensions(path.join(root, dir)).paths) {
+        if (!out.has(id) && isBridgeManifest(p) === 'yes') out.set(id, p);
+      }
+    }
+  }
+  return [...out].map(([id, p]) => ({ id, path: p }));
+}
+
 /** Profiles only; prefer readBridgeInventory, which also reports gaps. */
 export function installedBridgeProfiles(
   platform: NodeJS.Platform = process.platform,

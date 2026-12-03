@@ -30,7 +30,9 @@ import { fileURLToPath } from 'url';
 import { Bridge, BridgeInterrupted, BRIDGE_PORT_RANGE } from '../src/bridge';
 import { PeerRegistry, type ProfileAnswer } from '../src/bridge-peers';
 import { readBridgeInventory } from '../src/browser-profiles';
-import { chmodSync, mkdirSync, writeFileSync } from 'fs';
+import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
+import { ChunkAssembler, FrameDecoder, encodeFrame, listLiveDaemons } from '../src/native-messaging';
+import { registerDaemon } from '../src/config';
 import { waitForTargetPage } from '../src/target-match';
 import { CircularBuffer, type ConsoleEntry, type NetworkEntry } from '../src/buffers';
 import {
@@ -2690,6 +2692,156 @@ async function main(): Promise<void> {
       assert(!r.ok && /--force/.test(String(r.error)), `stale ownership must not skip --force: ${JSON.stringify(r)}`);
       assert(edgeExt.tabs.some((t) => t.id === num), `${ea}: user tab survives`);
     });
+  });
+
+  // ─── Native messaging transport (docs/design/plan/12-native-messaging.md) ──
+  // The real host process (dist/ghax-native-host.mjs), spoken to over stdio the
+  // way Chrome does, relaying to real Bridge instances found in a temp registry.
+
+  /** A fake browser end of the native channel: spawns the host, frames stdio. */
+  class NativeChannel {
+    readonly child: ChildProcess;
+    readonly msgs: any[] = [];
+    private readonly decoder = new FrameDecoder();
+    readonly assembler = new ChunkAssembler();
+    readonly frames = new Map<number, string[]>();
+    constructor(registry: string) {
+      this.child = spawn(process.execPath, [path.join(root, 'dist/ghax-native-host.mjs'), 'chrome-extension://' + 'a'.repeat(32) + '/'], {
+        env: { ...process.env, GHAX_DAEMON_REGISTRY: registry },
+        stdio: ['pipe', 'pipe', 'ignore'],
+      });
+      this.child.stdout!.on('data', (b: Buffer) => {
+        for (const m of this.decoder.push(b) as any[]) {
+          this.msgs.push(m);
+          if (m.type === 'message') {
+            const whole = this.assembler.push(m);
+            if (whole !== null) {
+              const list = this.frames.get(m.sid) ?? [];
+              list.push(whole);
+              this.frames.set(m.sid, list);
+            }
+          }
+        }
+      });
+    }
+    post(msg: unknown): void {
+      this.child.stdin!.write(encodeFrame(msg));
+    }
+    last(type: string, pred: (m: any) => boolean = () => true): any {
+      return [...this.msgs].reverse().find((m) => m.type === type && pred(m));
+    }
+    async exit(): Promise<number | null> {
+      const done = new Promise<number | null>((r) => this.child.once('exit', (code) => r(code)));
+      this.child.stdin!.end();
+      return done;
+    }
+  }
+
+  function writeEntry(registry: string, pid: number, bridgePort: number): void {
+    registerDaemon({
+      pid, port: 1, stateFile: `/tmp/ghax-${pid}.json`, cwd: '/', browserKind: 'chrome',
+      bridgePort, startedAt: new Date().toISOString(),
+    }, registry);
+  }
+
+  await test('native host: lists registered bridge daemons and relays a hello handshake to a real Bridge', async () => {
+    const registry = mkdtempSync(path.join(os.tmpdir(), 'ghax-nh-'));
+    const bridge = await Bridge.create(0, () => undefined, { graceMs: GRACE_MS, livenessMs: LIVENESS_MS, settleMs: SETTLE_MS });
+    const ch = new NativeChannel(registry);
+    try {
+      assert(bridge.port > 0 && bridge.port !== 0, `ephemeral port bound: ${bridge.port}`);
+      await until(() => !!ch.last('host-hello'), 'host-hello');
+      assert(ch.last('host-hello').protocol === 1, 'protocol 1');
+      writeEntry(registry, process.pid, bridge.port);
+      await until(() => !!ch.last('daemons', (m) => m.daemons.some((d: any) => d.port === bridge.port)), 'daemons list names the bridge');
+      ch.post({ type: 'connect', port: bridge.port, sid: 7 });
+      await until(() => !!ch.last('open', (m) => m.sid === 7), 'relay opened');
+      ch.post({
+        type: 'send', sid: 7,
+        data: JSON.stringify({ type: 'hello', agent: 'ghax-ext', version: '0.21.0', instanceId: 'inst-native', browser: 'edge', transport: 'native' }),
+      });
+      await until(() => (ch.frames.get(7) ?? []).some((f) => JSON.parse(f).type === 'hello-ack'), 'hello-ack relayed back');
+      const ack = JSON.parse((ch.frames.get(7) ?? []).find((f) => JSON.parse(f).type === 'hello-ack')!);
+      assert(ack.role === 'bound', `bound: ${JSON.stringify(ack)}`);
+      assert(bridge.extensionInfo?.transport === 'native', `daemon reports transport: ${JSON.stringify(bridge.extensionInfo)}`);
+      const inst = bridge.instances().find((i) => i.instanceId === 'inst-native');
+      assert(inst?.transport === 'native', `instances() carries transport: ${JSON.stringify(inst)}`);
+      // The daemon leaving the registry drops the relay and the listing.
+      unlinkSync(path.join(registry, `${process.pid}.json`));
+      await until(() => !!ch.last('closed', (m) => m.sid === 7), 'relay closed when the daemon left the registry', 4000);
+      await until(() => !!ch.last('daemons', (m) => m.daemons.length === 0), 'empty daemons list', 4000);
+      assert((await ch.exit()) === 0, 'host exits 0 when stdin closes');
+    } finally {
+      if (ch.child.exitCode === null) ch.child.kill();
+      bridge.close();
+      rmSync(registry, { recursive: true, force: true });
+    }
+  });
+
+  await test('native host: refuses unregistered ports and chunks frames over 1 MiB', async () => {
+    const registry = mkdtempSync(path.join(os.tmpdir(), 'ghax-nh-'));
+    const big = JSON.stringify({ type: 'event', method: 'Page.screencastFrame', params: { data: 'A'.repeat(3 * 1024 * 1024) } });
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise<void>((r) => wss.once('listening', () => r()));
+    const port = (wss.address() as { port: number }).port;
+    wss.on('connection', (ws) => ws.send(big));
+    const ch = new NativeChannel(registry);
+    try {
+      await until(() => !!ch.last('host-hello'), 'host-hello');
+      ch.post({ type: 'connect', port, sid: 1 });
+      await until(() => !!ch.last('closed', (m) => m.sid === 1), 'unregistered port refused');
+      assert(!ch.last('open', (m) => m.sid === 1), 'never opened');
+      writeEntry(registry, process.pid, port);
+      ch.post({ type: 'connect', port, sid: 2 });
+      await until(() => (ch.frames.get(2) ?? []).length === 1, 'big frame reassembled', 5000);
+      assert(ch.frames.get(2)![0] === big, 'byte-identical after reassembly');
+      const pieces = ch.msgs.filter((m) => m.type === 'message' && m.sid === 2);
+      assert(pieces.length > 1 && pieces.every((m) => encodeFrame(m).length < 1024 * 1024), `pieces: ${pieces.length}`);
+      // A stale relay closing must not touch its replacement on the same port.
+      ch.post({ type: 'connect', port, sid: 3 });
+      await until(() => !!ch.last('open', (m) => m.sid === 3), 'second relay open');
+      ch.post({ type: 'close', sid: 2 });
+      await until(() => !!ch.last('closed', (m) => m.sid === 2), 'old relay closed');
+      await sleep(100);
+      assert(!ch.last('closed', (m) => m.sid === 3), 'replacement relay untouched');
+    } finally {
+      await ch.exit().catch(() => null);
+      wss.close();
+      rmSync(registry, { recursive: true, force: true });
+    }
+  });
+
+  await test('daemon: binds an ephemeral port when the native host manifest is installed, the scan window with GHAX_BRIDGE_SCAN=1', async () => {
+    for (const scan of [false, true]) {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'ghax-nh-d-'));
+      // HOME=dir: the daemon looks for the manifest under this fake home.
+      const hosts = process.platform === 'darwin'
+        ? path.join(dir, 'Library', 'Application Support', 'Google', 'Chrome', 'NativeMessagingHosts')
+        : path.join(dir, '.config', 'google-chrome', 'NativeMessagingHosts');
+      mkdirSync(hosts, { recursive: true });
+      writeFileSync(path.join(hosts, 'com.kepptic.ghax.json'), '{}');
+      const base = reserveBase();
+      const child = spawn(process.execPath, [path.join(root, 'dist/ghax-daemon.mjs')], {
+        env: {
+          ...process.env, HOME: dir, XDG_CONFIG_HOME: '', GHAX_STATE_FILE: path.join(dir, 'ghax.json'),
+          GHAX_DAEMON_REGISTRY: path.join(dir, 'daemons'),
+          GHAX_BRIDGE: '1', GHAX_BRIDGE_PORT: String(base), GHAX_BROWSER_KIND: 'chrome',
+          ...(scan ? { GHAX_BRIDGE_SCAN: '1' } : {}),
+        },
+        stdio: 'ignore',
+      });
+      try {
+        let entries: ReturnType<typeof listLiveDaemons> = [];
+        await until(() => (entries = listLiveDaemons(path.join(dir, 'daemons'))).length === 1, 'daemon registered', 10000);
+        const p = entries[0]!.port;
+        if (scan) assert(p >= base && p < base + BRIDGE_PORT_RANGE, `scan window: ${p}`);
+        else assert(p < base || p >= base + BRIDGE_PORT_RANGE, `ephemeral, outside the window: ${p}`);
+      } finally {
+        child.kill('SIGTERM');
+        await new Promise((r) => child.once('exit', r));
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
   });
 
   console.log();

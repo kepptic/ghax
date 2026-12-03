@@ -82,6 +82,7 @@ import {
   type BridgeTab,
   type ControlTarget,
 } from './bridge';
+import { nativeHostInstalled } from './native-messaging';
 import { recordableStep } from './record-filter';
 import { INPUT_RETRY_SAFE, INPUT_VERBS, bridgeInputIO, bridgeTargetPoint, clickAt, parseClickOpts, registerInput, type InputOn, type InputSend } from './input';
 import { captureBridgeScreenshot, registerScreenshot } from './screenshot';
@@ -5417,8 +5418,15 @@ async function main() {
     // "any local process can drive the browser" gap; off unless requested.
     const pairCode = process.env.GHAX_BRIDGE_PAIR_CODE || null;
     let started: Bridge;
+    // Native messaging host installed → bind an ephemeral port and announce it
+    // in the registry; the host finds us there, so no fixed window is needed.
+    // GHAX_BRIDGE_SCAN=1 forces the 9223-9262 window, for an extension that
+    // predates the host (sync-local sets it so it can reach and reload one).
+    const ephemeral = !bridgePortExplicit
+      && process.env.GHAX_BRIDGE_SCAN !== '1'
+      && nativeHostInstalled();
     try {
-      started = await Bridge.create(bridgePortBase, log, {
+      started = await Bridge.create(ephemeral ? 0 : bridgePortBase, log, {
         ...(pairCode ? { pairCode } : {}),
         // An explicitly requested port must not silently land elsewhere.
         scan: !bridgePortExplicit,
@@ -5435,7 +5443,7 @@ async function main() {
     bridgePort = started.port;
     logTag = `pid ${process.pid} :${bridgePort}`;
     if (pairCode) log(`bridge: pairing required — extensions must supply the code`);
-    log(`bridge: listening on ws://127.0.0.1:${bridgePort} — waiting for extension`);
+    log(`bridge: listening on ws://127.0.0.1:${bridgePort}${ephemeral ? ' (ephemeral, native host installed)' : ''} — waiting for extension`);
     started.on('hello', (info: { agent?: string; version?: string }) => {
       log(`bridge: extension connected (${info.agent ?? 'unknown'} v${info.version ?? '?'})`);
     });

@@ -14,6 +14,15 @@
  * `tabOwners` registry keeps two agents off one tab; see
  * docs/design/plan/09-bridge-multi-agent.md.
  *
+ * TRANSPORT (v0.21): daemons are found through the native messaging host
+ * `com.kepptic.ghax` (src/native-host.ts) when it is installed: one
+ * chrome.runtime.connectNative channel, over which the host lists the daemons
+ * in the daemon registry (~/.ghax/daemons) and relays each one's WebSocket frames tagged with
+ * its port. A `NativeSocket` stands in for the WebSocket, so BridgeConnection
+ * and the daemon-side protocol are the same on both transports. When the host
+ * is missing (connectNative fails), the old port scan runs instead; see
+ * docs/design/plan/12-native-messaging.md.
+ *
  * Wire format (see src/bridge.ts for the daemon side), per connection:
  *   -> daemon, on connect:   {"type":"hello","agent":"ghax-ext","version":"...","controlledTabId":N|null,
  *                             "gitSha?":"...","buildDate?":"..."}  (provenance fields omitted when
@@ -118,6 +127,12 @@ const KEEPALIVE_ALARM_B = 'ghax-bridge-keepalive-b';
 const KEEPALIVE_ALARMS = new Set([KEEPALIVE_ALARM_A, KEEPALIVE_ALARM_B]);
 const KEEPALIVE_PERIOD_MIN = 0.5;
 
+/** Wait this long for the host's `host-hello` before falling back to the scan. */
+const NATIVE_HELLO_TIMEOUT_MS = 1500;
+/** While on the scan fallback, retry the native host this often (host installed later). */
+const NATIVE_RETRY_MS = 5 * 60_000;
+const NATIVE_HOST_NAME = 'com.kepptic.ghax';
+
 const DORMANT_ALARM = 'ghax-bridge-dormant-retry';
 const DORMANT_RETRY_MIN = 5;
 
@@ -132,6 +147,192 @@ const connections = new Map();
  */
 const tabOwners = new Map();
 let basePort = DEFAULT_PORT;
+
+// ─── Native messaging transport ────────────────────────────────
+
+/**
+ * 'native' — the host answered; daemons come from its `daemons` list.
+ * 'scan'   — the host is missing or died; dial base..base+PORT_RANGE-1.
+ * null     — still deciding (connectNative in flight). Nothing is dialled.
+ */
+let transport = null;
+/** The chrome.runtime.Port to the host while transport is (or may become) native. */
+let nativePort = null;
+/** Ports the host last listed as live daemons. */
+let nativeDaemonPorts = new Set();
+/**
+ * sid → NativeSocket. Each dial gets a fresh relay id, so a superseded relay
+ * still closing on the host can never deliver `closed` (or frames) to its
+ * replacement on the same port.
+ */
+const nativeSockets = new Map();
+let nativeSidSeq = 0;
+/** `${sid}:${id}` → pieces of a frame the host split under Chrome's 1 MiB cap. */
+const nativeChunks = new Map();
+let nativeLastAttempt = 0;
+let nativeStarting = null;
+
+/**
+ * A WebSocket look-alike over the native channel: the same readyState values
+ * and the open/message/close/error events BridgeConnection listens for, so
+ * the connection logic doesn't know which transport it is on.
+ */
+class NativeSocket {
+  constructor(port) {
+    this.port = port;
+    this.sid = ++nativeSidSeq;
+    this.readyState = WebSocket.CONNECTING;
+    this.listeners = { open: [], message: [], close: [], error: [] };
+  }
+
+  addEventListener(type, fn) {
+    this.listeners[type]?.push(fn);
+  }
+
+  emit(type, ev = {}) {
+    for (const fn of this.listeners[type] ?? []) {
+      try { fn(ev); } catch { /* a listener's bug must not break the relay */ }
+    }
+  }
+
+  send(data) {
+    if (this.readyState !== WebSocket.OPEN) return;
+    nativePost({ type: 'send', sid: this.sid, data });
+  }
+
+  close() {
+    if (this.readyState === WebSocket.CLOSING || this.readyState === WebSocket.CLOSED) return;
+    this.readyState = WebSocket.CLOSING;
+    nativePost({ type: 'close', sid: this.sid });
+    // The host confirms with `closed`; if the channel is already gone, finish now.
+    if (!nativePort) this.finish();
+  }
+
+  /** The relay is gone: settle CLOSED and fire `close` exactly once. */
+  finish() {
+    if (this.readyState === WebSocket.CLOSED) return;
+    this.readyState = WebSocket.CLOSED;
+    nativeSockets.delete(this.sid);
+    for (const k of [...nativeChunks.keys()]) if (k.startsWith(`${this.sid}:`)) nativeChunks.delete(k);
+    this.emit('close', {});
+  }
+}
+
+function nativePost(msg) {
+  try {
+    nativePort?.postMessage(msg);
+  } catch {
+    // Port already disconnected; onDisconnect does the cleanup.
+  }
+}
+
+function openNativeSocket(port) {
+  const sock = new NativeSocket(port);
+  nativeSockets.set(sock.sid, sock);
+  nativePost({ type: 'connect', port, sid: sock.sid });
+  return sock;
+}
+
+/** Reassemble a frame the host split; returns the whole frame or null. */
+function assembleNative(msg) {
+  if (!msg.chunk) return msg.data;
+  const key = `${msg.sid}:${msg.chunk.id}`;
+  const parts = nativeChunks.get(key) ?? [];
+  parts[msg.chunk.i] = msg.data;
+  nativeChunks.set(key, parts);
+  let have = 0;
+  for (const p of parts) if (p !== undefined) have++;
+  if (have < msg.chunk.n) return null;
+  nativeChunks.delete(key);
+  return parts.join('');
+}
+
+function onNativeMessage(msg) {
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'daemons') {
+    nativeDaemonPorts = new Set(
+      (Array.isArray(msg.daemons) ? msg.daemons : []).map((d) => Number(d?.port)).filter((p) => Number.isInteger(p) && p > 0),
+    );
+    if (transport === 'native') void ensureConnections();
+    return;
+  }
+  const sock = nativeSockets.get(Number(msg.sid));
+  if (!sock) return;
+  if (msg.type === 'open') {
+    if (sock.readyState !== WebSocket.CONNECTING) return;
+    sock.readyState = WebSocket.OPEN;
+    sock.emit('open', {});
+  } else if (msg.type === 'message' && typeof msg.data === 'string') {
+    const data = assembleNative(msg);
+    if (data !== null && sock.readyState === WebSocket.OPEN) sock.emit('message', { data });
+  } else if (msg.type === 'closed') {
+    sock.finish();
+  }
+}
+
+/**
+ * Try the native host once. Resolves 'native' when it says host-hello in time,
+ * else 'scan'. Switching transport drops every connection: their ports mean
+ * different things on the two transports (pool slots vs. ephemeral ports).
+ */
+function startNative() {
+  if (nativeStarting) return nativeStarting;
+  nativeLastAttempt = Date.now();
+  nativeStarting = new Promise((resolve) => {
+    let port;
+    let settled = false;
+    let timer = null;
+    const settle = (t) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      nativeStarting = null;
+      setTransport(t);
+      resolve(t);
+    };
+    timer = setTimeout(() => {
+      try { port?.disconnect(); } catch { /* ignore */ }
+      if (nativePort === port) nativePort = null;
+      settle('scan');
+    }, NATIVE_HELLO_TIMEOUT_MS);
+    try {
+      port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+    } catch {
+      settle('scan');
+      return;
+    }
+    nativePort = port;
+    port.onMessage.addListener((msg) => {
+      if (nativePort !== port) return;
+      if (msg?.type === 'host-hello') settle('native');
+      onNativeMessage(msg);
+    });
+    port.onDisconnect.addListener(() => {
+      // Reading lastError marks it handled ("host not found" is expected here).
+      void chrome.runtime.lastError;
+      if (nativePort !== port) return;
+      nativePort = null;
+      for (const sock of [...nativeSockets.values()]) sock.finish();
+      nativeDaemonPorts = new Set();
+      if (!settled) {
+        settle('scan');
+        return;
+      }
+      // The host died mid-session: try it again right away, scan if it's gone.
+      transport = null;
+      void startNative().then(() => ensureConnections());
+    });
+  });
+  return nativeStarting;
+}
+
+function setTransport(next) {
+  if (transport === next) return;
+  transport = next;
+  for (const conn of connections.values()) conn.dispose();
+  connections.clear();
+  void setStatus();
+}
 
 async function getPort() {
   const { bridgePort } = await chrome.storage.local.get('bridgePort');
@@ -251,6 +452,7 @@ async function setStatus() {
   await chrome.storage.local.set({
     bridgeStatus: {
       connections: [...connections.values()].map((c) => c.statusRow()),
+      transport,
       updatedAt: Date.now(),
     },
   });
@@ -479,10 +681,18 @@ class BridgeConnection {
     if (this.ws && (this.ws.readyState === WebSocket.OPEN
                  || this.ws.readyState === WebSocket.CONNECTING
                  || this.ws.readyState === WebSocket.CLOSING)) return;
+    // Transport not decided yet (host starting or restarting): wait, never
+    // dial a raw socket that the native path would then have to replace.
+    if (transport === null) {
+      this.scheduleReconnect();
+      return;
+    }
     const gen = ++this.socketGen;
     let socket;
     try {
-      socket = new WebSocket(`ws://127.0.0.1:${this.port}`);
+      socket = transport === 'native'
+        ? openNativeSocket(this.port)
+        : new WebSocket(`ws://127.0.0.1:${this.port}`);
     } catch {
       this.scheduleReconnect();
       return;
@@ -514,6 +724,8 @@ class BridgeConnection {
         type: 'hello',
         agent: 'ghax-ext',
         version: chrome.runtime.getManifest().version,
+        // How this socket reached the daemon: 'native' (host relay) or 'scan'.
+        transport: transport === 'native' ? 'native' : 'scan',
         instanceId: identity.instanceId,
         browser: identity.browser,
         label: identity.label,
@@ -558,7 +770,9 @@ class BridgeConnection {
       // authenticated browser. Pre-v2 daemons predate the scan window and only
       // ever listened on the configured base port, so the restriction costs no
       // real compatibility.
-      if (this.port === basePort) {
+      // Never on the native transport: every daemon in the registry is v0.21+
+      // and answers hello.
+      if (transport !== 'native' && this.port === basePort) {
         setTimeout(() => {
           if (gen === this.socketGen && this.bridgeRole === null && this.ws?.readyState === WebSocket.OPEN) {
             void this.applyRole('bound', undefined, undefined);
@@ -1337,25 +1551,46 @@ function watchTabLoad(tabId, timeoutMs) {
  * roughly five dials per second in steady state.
  */
 async function ensureConnections() {
-  await refreshBasePort();
-  for (let i = 0; i < PORT_RANGE; i++) {
-    const port = basePort + i;
-    let conn = connections.get(port);
-    if (!conn) {
-      conn = new BridgeConnection(port);
-      connections.set(port, conn);
+  if (transport === null) await startNative();
+  else if (transport === 'scan' && Date.now() - nativeLastAttempt > NATIVE_RETRY_MS) await startNative();
+  if (transport === 'native') {
+    // The host's list is the whole truth: a daemon that left the registry is
+    // gone, so its connection (and its tab ownership) goes too.
+    for (const [p, conn] of [...connections]) {
+      if (!nativeDaemonPorts.has(p)) {
+        conn.dispose();
+        connections.delete(p);
+      }
     }
-    if (conn.dormantReason) continue; // rejected: wait for the slow retry
-    // Reconnect only when the socket is truly gone. A CLOSING socket is handled
-    // by its own close listener (which schedules the reconnect).
-    if (!conn.ws || conn.ws.readyState === WebSocket.CLOSED) void conn.connect();
+    for (const port of nativeDaemonPorts) dialPort(port);
+    void setStatus();
+    return;
   }
+  await refreshBasePort();
+  for (let i = 0; i < PORT_RANGE; i++) dialPort(basePort + i);
+}
+
+/** Make sure `port` has a connection and dial it if its socket is gone. */
+function dialPort(port) {
+  let conn = connections.get(port);
+  if (!conn) {
+    conn = new BridgeConnection(port);
+    connections.set(port, conn);
+  }
+  if (conn.dormantReason) return; // rejected: wait for the slow retry
+  // Reconnect only when the socket is truly gone. A CLOSING socket is handled
+  // by its own close listener (which schedules the reconnect).
+  if (!conn.ws || conn.ws.readyState === WebSocket.CLOSED) void conn.connect();
 }
 
 /** Pick up a base-port change from the popup and drop connections that fell out. */
 async function refreshBasePort() {
   const port = await getPort();
   if (port === basePort && connections.size > 0) return;
+  if (transport === 'native') {
+    basePort = port;
+    return;
+  }
   basePort = port;
   for (const [p, conn] of [...connections]) {
     if (p < basePort || p >= basePort + PORT_RANGE) {
@@ -1479,6 +1714,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         ok: true,
         basePort,
         portRange: PORT_RANGE,
+        transport,
         connections: [...connections.values()].map((c) => c.statusRow()),
       });
       return;

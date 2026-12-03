@@ -15,6 +15,11 @@ Connection:
                                   #   waiting for one to connect, then exits 2 with
                                   #   BRIDGE_NO_CANDIDATE at the attach timeout.
                                   #   Both list each browser seen.
+                                  #   Transport: native messaging host
+                                  #   (com.kepptic.ghax, set up by install-link)
+                                  #   → ephemeral bridge port; no host → the
+                                  #   extension scans :9223-9262.
+                                  #   GHAX_BRIDGE_SCAN=1 forces the scan window.
          [--headless] [--load-extension <path>] [--data-dir <path>]
          [--capture-bodies[=<url-glob>]] [--verbose] [--name <label>]
          [--takeover] [--json]
