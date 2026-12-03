@@ -33,13 +33,13 @@ const EXIT_NOT_ATTACHED: i32 = 2;
 
 const PORT_BASE: u16 = 9222;
 const PORT_RANGE: u16 = 9; // probes 9222..=9230 inclusive
-// `--launch` scans further: bridge daemons sit on 9223-9232 and other
+// `--launch` scans further: bridge daemons sit on 9223-9262 and other
 // sessions' scratch browsers fill the low ports.
-const LAUNCH_PORT_RANGE: u16 = 64;
-// The bridge extension dials only 9223-9232. A scratch browser's CDP
+const LAUNCH_PORT_RANGE: u16 = 100;
+// The bridge extension dials only 9223-9262 (BRIDGE_PORT_RANGE in src/bridge.ts). A scratch browser's CDP
 // listener there locks bridge daemons out, so auto-pick never lands in it.
 const BRIDGE_PORT_FIRST: u16 = 9223;
-const BRIDGE_PORT_LAST: u16 = 9232;
+const BRIDGE_PORT_LAST: u16 = 9262;
 
 fn in_bridge_range(port: u16) -> bool {
     (BRIDGE_PORT_FIRST..=BRIDGE_PORT_LAST).contains(&port)
@@ -2388,8 +2388,8 @@ mod tests {
     #[test]
     fn launch_port_skips_the_bridge_range() {
         assert_eq!(pick_launch_port(|_| true), Some(9222));
-        assert_eq!(pick_launch_port(|p| p != 9222), Some(9233));
-        assert_eq!(pick_launch_port(|p| p > 9240), Some(9241));
+        assert_eq!(pick_launch_port(|p| p != 9222), Some(9263));
+        assert_eq!(pick_launch_port(|p| p > 9270), Some(9271));
         assert_eq!(pick_launch_port(|_| false), None);
     }
 

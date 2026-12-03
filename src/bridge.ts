@@ -181,7 +181,7 @@ const LOOKUP_WAIT_MS = 5_000;
  * plausible number of agents sharing one browser and keeps the extension's
  * steady-state dial rate around one per second.
  */
-export const BRIDGE_PORT_RANGE = 10;
+export const BRIDGE_PORT_RANGE = 40;
 
 export interface BridgeOptions {
   /** DEGRADED → EXPIRED window. Defaults to GHAX_BRIDGE_GRACE_MS or 20s. */

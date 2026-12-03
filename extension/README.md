@@ -99,11 +99,11 @@ action needed.
 
 ```
 ghax CLI (Rust)  --HTTP RPC-->  ghax daemon (Node)  --WebSocket-->  this extension  --chrome.debugger-->  your real tab
-                                  (src/bridge.ts)      :9223-9232       (background.js)
+                                  (src/bridge.ts)      :9223-9262       (background.js)
 ```
 
 - The daemon opens a WebSocket server on the first free port from
-  `127.0.0.1:9223` up to `:9232` (base overridable via `GHAX_BRIDGE_PORT` /
+  `127.0.0.1:9223` up to `:9262` (base overridable via `GHAX_BRIDGE_PORT` /
   `ghax attach --extension --bridge-port`, which pins it exactly instead of
   scanning). This extension dials all ten, so several daemons — one per agent
   — can drive this browser at once. Set `bridgePort` in this extension's
