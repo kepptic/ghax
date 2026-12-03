@@ -6,20 +6,46 @@
  * bound/degraded state machine; those stay in Bridge.
  */
 import { WebSocket } from 'ws';
-import { cachedProfileName, installedBridgeProfiles, lookupProfileName, type InstalledProfile } from './browser-profiles';
+import * as path from 'node:path';
+import { cachedProfile, lookupProfile, readBridgeInventory, type BridgeInventory, type InstalledProfile, type ProfileMatch } from './browser-profiles';
 import { mintAliases, sanitizeLabel } from './tab-identity';
 
 /**
- * Browser profile name for an instance with no popup label: (instanceId,
- * brand, chrome.runtime.id) → name, '' when unknown. A string is an answer
- * now (cache); a promise is a disk scan the hello does NOT wait for: the name
- * is applied when it lands. Default reads the browser's own profile data
- * (src/browser-profiles.ts).
+ * What a profile lookup found: the profile (root + dir + name), a bare name
+ * (no root/dir: shown and matched by name, never bound as an installed
+ * profile), or null / '' for "no single profile".
  */
-export type ProfileLookup = (instanceId: string, brand: string, extensionId: string) => string | Promise<string>;
+export type ProfileAnswer = ProfileMatch | string | null;
 
-const defaultProfileLookup: ProfileLookup = (instanceId, brand, extensionId) =>
-  cachedProfileName(instanceId, { brand, extensionId }) ?? lookupProfileName(instanceId, { brand, extensionId });
+/**
+ * Browser profile for an instance: (instanceId, brand, chrome.runtime.id) →
+ * answer. A plain value is an answer now (cache); a promise is a disk scan the
+ * hello does NOT wait for: the result is applied when it lands. Default reads
+ * the browser's own profile data (src/browser-profiles.ts).
+ */
+export type ProfileLookup = (instanceId: string, brand: string, extensionId: string) => ProfileAnswer | Promise<ProfileAnswer>;
+
+const defaultProfileLookup: ProfileLookup = (instanceId, brand, extensionId) => {
+  const hit = cachedProfile(instanceId, { brand, extensionId });
+  return hit !== undefined ? hit : lookupProfile(instanceId, { brand, extensionId });
+};
+
+/** Inventory source: the full inventory, or (tests) a bare profile list read as complete. */
+export type InventorySource = () => BridgeInventory | InstalledProfile[];
+
+/**
+ * How installed profiles decide a selector, read fresh for one decision:
+ *   none       — no installed profile carries the name: connected-peer rules apply
+ *   one        — exactly one installed profile: only the peer that IS it binds
+ *   many       — several: refuse
+ *   incomplete — part of the inventory the selector depends on is unreadable,
+ *                so "one" or "none" can't be proven: refuse
+ */
+export type InstalledRule =
+  | { kind: 'none' }
+  | { kind: 'one'; profile: InstalledProfile }
+  | { kind: 'many'; profiles: InstalledProfile[]; all: InstalledProfile[] }
+  | { kind: 'incomplete'; message: string };
 
 export type PeerRole = 'bound' | 'parked';
 
@@ -57,7 +83,7 @@ export interface BridgeCandidate {
 
 export interface BridgeSelection {
   state: BridgeSelectionState;
-  code?: 'BRIDGE_NO_CANDIDATE' | 'BRIDGE_AMBIGUOUS';
+  code?: 'BRIDGE_NO_CANDIDATE' | 'BRIDGE_AMBIGUOUS' | 'BRIDGE_PROFILES_INCOMPLETE';
   message?: string;
   /** The --browser filter in force when the window closed, or null. */
   filter?: string | null;
@@ -111,6 +137,11 @@ export interface Peer {
   autoFull: string;
   /** chrome.runtime.id from hello; '' from extensions predating it. */
   extensionId: string;
+  /** User Data root + profile dir the lookup pinned this instance to; '' until known. */
+  profileRoot: string;
+  profileDir: string;
+  /** Why the profile identity is unknown ('' when known or not looked up yet). Shown in refusals. */
+  lookupNote: string;
   brandVersion: string;
   version: string;
   gitSha: string;
@@ -145,45 +176,63 @@ export class PeerRegistry {
   constructor(
     private readonly log: (msg: string) => void,
     private readonly lookupProfile: ProfileLookup = defaultProfileLookup,
-    private readonly installedProfiles: () => InstalledProfile[] = installedBridgeProfiles,
+    private readonly installedProfiles: InventorySource = () => readBridgeInventory(),
   ) {}
 
-  private installedCache: { at: number; list: InstalledProfile[] } | null = null;
-
-  /** Installed bridge profiles, re-read from disk at most once a second. */
-  private installed(): InstalledProfile[] {
-    const now = Date.now();
-    if (!this.installedCache || now - this.installedCache.at > 1000) {
-      let list: InstalledProfile[] = [];
-      try { list = this.installedProfiles(); } catch { list = []; }
-      this.installedCache = { at: now, list };
+  /** The inventory, read from disk now. Never cached: each decision sees the disk as it is. */
+  private inventory(): BridgeInventory {
+    try {
+      const r = this.installedProfiles();
+      return Array.isArray(r) ? { profiles: r, incomplete: [] } : r;
+    } catch (e) {
+      return { profiles: [], incomplete: [{ brand: '*', root: '*', reason: `inventory read failed: ${(e as Error)?.message ?? e}` }] };
     }
-    return this.installedCache.list;
   }
 
   /**
-   * Installed bridge profiles a `--browser` / `bridge use` selector names by
-   * profile name (case-insensitive, exact; `brand:name` narrows by brand).
-   * Resolving against what is INSTALLED, not what happens to be connected, is
-   * what keeps the choice independent of which service worker woke first.
-   * Empty for `all`, bare brands with no profile of that name, and machines
-   * where the profiles can't be read (see installedBridgeProfiles).
+   * Decide how installed profiles rule a `--browser` / `bridge use` selector
+   * (case-insensitive, exact name; `brand:name` narrows by brand). Resolving
+   * against what is INSTALLED, not what happens to be connected, is what keeps
+   * the choice independent of which service worker woke first. Fails closed:
+   * a gap in the inventory the selector depends on (any brand for a bare
+   * name, that brand for `brand:name`) refuses, since a second match could be
+   * in the unread part. `all`, `brand:` and a bare brand with no profile of
+   * that name are not profile names and fall through to `none`.
    */
-  installedFor(selector: string | null): InstalledProfile[] {
-    if (!selector || selector.trim().toLowerCase() === BIND_ALL) return [];
-    const q = PeerRegistry.parseSelector(selector.trim().toLowerCase());
-    if (q.brand !== null && q.name === '') return [];
-    return this.installed().filter(
-      (i) => i.name.toLowerCase() === q.name && (q.brand === null || i.family === q.brand),
-    );
+  resolveInstalled(selector: string | null): InstalledRule {
+    if (!selector) return { kind: 'none' };
+    const want = selector.trim().toLowerCase();
+    if (!want || want === BIND_ALL) return { kind: 'none' };
+    const q = PeerRegistry.parseSelector(want);
+    if (q.brand !== null && q.name === '') return { kind: 'none' };
+    const inv = this.inventory();
+    const hits = inv.profiles.filter((i) => i.name.toLowerCase() === q.name && (q.brand === null || i.family === q.brand));
+    if (hits.length > 1) return { kind: 'many', profiles: hits, all: inv.profiles };
+    const bareBrand = q.brand === null && KNOWN_BRANDS.has(want) && hits.length === 0;
+    const gaps = inv.incomplete.filter((g) => q.brand === null || g.brand === q.brand || g.brand === '*');
+    if (gaps.length > 0 && !bareBrand) {
+      const why = gaps.map((g) => `${g.brand} ${g.root}: ${g.reason}`).join('; ');
+      const complete = ['edge', 'chrome', 'chromium'].filter((b) => !inv.incomplete.some((g) => g.brand === b || g.brand === '*'));
+      const how = q.brand === null && complete.length > 0
+        ? `use ${complete.map((b) => `${b}:${q.name}`).join(' or ')}, or an instance id from \`ghax bridge instances\``
+        : 'fix read access to that file, or use an instance id from `ghax bridge instances`';
+      return { kind: 'incomplete', message: `BRIDGE_PROFILES_INCOMPLETE: can't verify '${selector.trim()}' is unique: ${why}; ${how}` };
+    }
+    if (hits.length === 1) return { kind: 'one', profile: hits[0] };
+    return { kind: 'none' };
   }
 
   /**
-   * True when a peer IS that installed profile: same brand family and the
-   * browser's own profile name (never the popup label, which anyone can type).
+   * True when a peer IS that installed profile: same brand family, and the
+   * lookup pinned it to the same User Data root and profile dir. A display
+   * name (popup label or Local State name) is never enough; a peer whose
+   * root+dir is unknown never counts.
    */
   static isProfilePeer(p: Peer, prof: InstalledProfile): boolean {
-    return p.browser.toLowerCase() === prof.family && p.autoFull !== '' && p.autoFull.toLowerCase() === prof.name.toLowerCase();
+    return p.browser.toLowerCase() === prof.family
+      && p.profileRoot !== '' && p.profileDir !== ''
+      && path.resolve(p.profileRoot) === path.resolve(prof.root)
+      && p.profileDir === prof.dir;
   }
 
   static describeInstalled(i: InstalledProfile): string {
@@ -191,13 +240,27 @@ export class PeerRegistry {
   }
 
   /** BRIDGE_AMBIGUOUS text for a selector that names several installed profiles. */
-  installedAmbiguity(selector: string, hits: InstalledProfile[]): string {
+  static installedAmbiguity(selector: string, rule: { profiles: InstalledProfile[]; all: InstalledProfile[] }): string {
+    const hits = rule.profiles;
     const forms = hits.map((i) => {
       const form = `${i.family}:${i.name}`;
-      const unique = this.installed().filter((j) => j.family === i.family && j.name.toLowerCase() === i.name.toLowerCase()).length === 1;
+      const unique = rule.all.filter((j) => j.family === i.family && j.name.toLowerCase() === i.name.toLowerCase()).length === 1;
       return unique ? (/\s/.test(form) ? `"${form}"` : form) : `${PeerRegistry.describeInstalled(i)} has no unique selector, rename one profile`;
     });
     return `BRIDGE_AMBIGUOUS: ${hits.length} installed browser profiles match '${selector}' (${hits.map((i) => PeerRegistry.describeInstalled(i)).join(', ')}); pick one with --browser ${[...new Set(forms)].join(' | ')}. Nothing is bound until \`ghax bridge use <id|brand:name>\``;
+  }
+
+  /**
+   * Refusal text for an installed profile that no connected peer is: names
+   * it, and every same-brand peer whose own profile could not be resolved
+   * (it may be that profile, but that can't be proven).
+   */
+  notConnectedMessage(prof: InstalledProfile, selector: string, seen: string): string {
+    const unresolved = this.all()
+      .filter((p) => p.ws?.readyState === WebSocket.OPEN && p.browser.toLowerCase() === prof.family && (p.profileRoot === '' || p.profileDir === ''))
+      .map((p) => `${this.describePeer(p)}: ${p.lookupNote || 'profile not resolved yet'}`);
+    const tail = unresolved.length > 0 ? `; unresolved peers (not bound, identity unproven): ${unresolved.join('; ')}` : '';
+    return `BRIDGE_NO_CANDIDATE: installed profile ${PeerRegistry.describeInstalled(prof)} matches --browser ${selector} but has not connected; open a window in that profile${tail} (seen: ${seen || 'none'})`;
   }
 
   get(instanceId: string): Peer | undefined {
@@ -241,7 +304,7 @@ export class PeerRegistry {
     return p.browser.toLowerCase() === want || names.includes(want);
   }
 
-  private static parseSelector(want: string): { brand: string | null; name: string } {
+  static parseSelector(want: string): { brand: string | null; name: string } {
     const colon = want.indexOf(':');
     if (colon > 0) {
       const brand = want.slice(0, colon).trim();
@@ -270,16 +333,15 @@ export class PeerRegistry {
   }
 
   /** Connected peers whose profile lookup is still running and that the selector could still name. */
-  pendingFor(selector: string | null): Peer[] {
+  pendingFor(selector: string | null, rule: InstalledRule = this.resolveInstalled(selector)): Peer[] {
     if (!selector || selector === BIND_ALL) return [];
-    const inst = this.installedFor(selector);
-    if (inst.length > 1) return [];
-    if (inst.length === 1) {
-      // Pinned to one installed profile: only a same-brand peer whose name is
-      // still unknown could turn out to be it, and only until it has shown up.
+    if (rule.kind === 'many' || rule.kind === 'incomplete') return [];
+    if (rule.kind === 'one') {
+      // Pinned to one installed profile: only a same-brand peer whose profile
+      // is still unknown could turn out to be it, and only until it has shown up.
       const open = this.all().filter((p) => p.ws?.readyState === WebSocket.OPEN);
-      if (open.some((p) => PeerRegistry.isProfilePeer(p, inst[0]))) return [];
-      return open.filter((p) => this.pendingLookups.has(p.instanceId) && p.browser.toLowerCase() === inst[0].family);
+      if (open.some((p) => PeerRegistry.isProfilePeer(p, rule.profile))) return [];
+      return open.filter((p) => this.pendingLookups.has(p.instanceId) && p.browser.toLowerCase() === rule.profile.family);
     }
     const q = PeerRegistry.parseSelector(selector.trim().toLowerCase());
     return this.all().filter(
@@ -294,12 +356,32 @@ export class PeerRegistry {
     return this.pendingLookups.size > 0;
   }
 
-  matchesFilter(p: Peer, filter: string | null): boolean {
+  matchesFilter(p: Peer, filter: string | null, rule: InstalledRule = this.resolveInstalled(filter)): boolean {
     if (!filter || filter === BIND_ALL) return true;
-    const inst = this.installedFor(filter);
-    if (inst.length > 1) return false;
-    if (inst.length === 1) return PeerRegistry.isProfilePeer(p, inst[0]);
+    if (rule.kind === 'many' || rule.kind === 'incomplete') return false;
+    if (rule.kind === 'one') return PeerRegistry.isProfilePeer(p, rule.profile);
     return PeerRegistry.nameMatches(p, filter);
+  }
+
+  /**
+   * A bound peer reconnected: may it resume under the current filter? Null
+   * when yes; otherwise the selection that now applies (a second installed
+   * match appeared, the inventory became unreadable, or the peer no longer
+   * is the one the filter names). Inventory read fresh.
+   */
+  recheckResume(p: Peer, filter: string | null, port: number): BridgeSelection | null {
+    if (!filter || filter === BIND_ALL) return null;
+    const rule = this.resolveInstalled(filter);
+    if (this.matchesFilter(p, filter, rule)) return null;
+    const instances = this.decide(filter, port).selection.instances;
+    if (rule.kind === 'many') {
+      return { state: 'ambiguous', code: 'BRIDGE_AMBIGUOUS', message: PeerRegistry.installedAmbiguity(filter, rule), filter, instances };
+    }
+    if (rule.kind === 'incomplete') {
+      return { state: 'no-candidate', code: 'BRIDGE_PROFILES_INCOMPLETE', message: rule.message, filter, instances };
+    }
+    const message = `BRIDGE_NO_CANDIDATE: ${this.describePeer(p)} reconnected but no longer matches --browser ${filter}${rule.kind === 'one' ? ` (installed profile ${PeerRegistry.describeInstalled(rule.profile)})` : ''}; unbound`;
+    return { state: 'no-candidate', code: 'BRIDGE_NO_CANDIDATE', message, filter, instances };
   }
 
   /**
@@ -311,8 +393,9 @@ export class PeerRegistry {
    */
   decide(filter: string | null, port: number): { selection: BridgeSelection; winners: Peer[] } {
     const seen = this.all();
-    const installed = this.installedFor(filter);
-    const pending = this.pendingFor(filter);
+    // One inventory read per decision: every check below sees the same disk.
+    const rule = this.resolveInstalled(filter);
+    const pending = this.pendingFor(filter, rule);
     const instances: BridgeCandidate[] = seen.map((p) => ({
       instanceId: p.instanceId,
       browser: p.browser,
@@ -321,16 +404,22 @@ export class PeerRegistry {
       suggest: this.suggestFor(p) ?? '',
       port,
       connected: p.ws?.readyState === WebSocket.OPEN,
-      matches: this.matchesFilter(p, filter),
+      matches: this.matchesFilter(p, filter, rule),
     }));
-    const candidates = seen.filter((p) => p.ws?.readyState === WebSocket.OPEN && this.matchesFilter(p, filter));
+    const candidates = seen.filter((p) => p.ws?.readyState === WebSocket.OPEN && this.matchesFilter(p, filter, rule));
     const list = instances.map((i) => `${i.browser || '?'} · ${i.profile || i.label || '-'} · ${i.instanceId} · :${i.port}`).join('; ');
-    if (installed.length > 1) {
+    if (rule.kind === 'many') {
       // Several installed profiles carry this name: refuse now, however many
       // of them happen to be connected yet.
-      const message = this.installedAmbiguity(filter!, installed);
+      const message = PeerRegistry.installedAmbiguity(filter!, rule);
       return {
         selection: { state: 'ambiguous', code: 'BRIDGE_AMBIGUOUS', message, filter, instances },
+        winners: [],
+      };
+    }
+    if (rule.kind === 'incomplete') {
+      return {
+        selection: { state: 'no-candidate', code: 'BRIDGE_PROFILES_INCOMPLETE', message: rule.message, filter, instances },
         winners: [],
       };
     }
@@ -347,8 +436,8 @@ export class PeerRegistry {
       return { selection: { state: 'bound', filter, instances }, winners: candidates };
     }
     if (candidates.length === 0) {
-      const message = installed.length === 1
-        ? `BRIDGE_NO_CANDIDATE: installed profile ${PeerRegistry.describeInstalled(installed[0])} matches --browser ${filter} but has not connected; open a window in that profile (seen: ${list || 'none'})`
+      const message = rule.kind === 'one'
+        ? this.notConnectedMessage(rule.profile, filter!, list)
         : filter
         ? `BRIDGE_NO_CANDIDATE: no connected browser matches --browser ${filter} (seen: ${list || 'none'})`
         : `BRIDGE_NO_CANDIDATE: no connected browser (seen: ${list || 'none'})`;
@@ -436,9 +525,12 @@ export class PeerRegistry {
     return alias;
   }
 
-  private trackLookup(instanceId: string, lookup: Promise<string>): void {
+  private trackLookup(instanceId: string, lookup: Promise<ProfileAnswer>): void {
     const done: Promise<void> = lookup
-      .then((name) => this.applyAutoProfile(instanceId, name), () => undefined)
+      .then((answer) => this.applyAutoProfile(instanceId, answer), (e) => {
+        const peer = this.peers.get(instanceId);
+        if (peer) peer.lookupNote = `profile lookup failed: ${(e as Error)?.message ?? e}`;
+      })
       .finally(() => { if (this.pendingLookups.get(instanceId) === done) this.pendingLookups.delete(instanceId); });
     this.pendingLookups.set(instanceId, done);
   }
@@ -448,15 +540,36 @@ export class PeerRegistry {
    * alias already handed out in a listing stays (ids the agent holds must not
    * flip); one not minted yet is minted from the new name.
    */
-  private applyAutoProfile(instanceId: string, raw: string): void {
+  private applyAutoProfile(instanceId: string, answer: ProfileAnswer): void {
     const peer = this.peers.get(instanceId);
+    if (!peer) return;
+    const raw = PeerRegistry.noteIdentity(peer, answer);
     const full = sanitizeLabel(raw, FULL_NAME_MAX);
-    if (!peer || !full) return;
+    if (!full) return;
     peer.autoFull = full;
     const name = sanitizeLabel(raw);
     if (peer.profileSource === 'label' || peer.profile === name) return;
     peer.profile = name;
     peer.profileSource = 'browser';
+  }
+
+  /**
+   * Record root/dir (or why they are unknown) from a lookup answer on the
+   * peer; returns the name. A bare string answer has a name and no identity.
+   */
+  private static noteIdentity(peer: Peer, answer: ProfileAnswer): string {
+    if (answer && typeof answer === 'object') {
+      peer.profileRoot = answer.root;
+      peer.profileDir = answer.dir;
+      peer.lookupNote = '';
+      return answer.name;
+    }
+    peer.profileRoot = '';
+    peer.profileDir = '';
+    peer.lookupNote = typeof answer === 'string' && answer
+      ? 'profile lookup gave a name without a profile dir'
+      : 'profile lookup found no single profile dir holding this instance';
+    return typeof answer === 'string' ? answer : '';
   }
 
   /** Resolves once every profile scan started so far has been applied. Tests. */
@@ -503,10 +616,16 @@ export class PeerRegistry {
     // label; the label only wins the displayed name. Only a cached answer is
     // used here; a scan runs off the hello path.
     let autoFull = '';
+    let answer: ProfileAnswer | undefined;
     if (!legacy && extensionId) {
-      const found = this.lookupProfile(instanceId, browser, extensionId);
-      if (typeof found === 'string') autoFull = sanitizeLabel(found, FULL_NAME_MAX);
-      else this.trackLookup(instanceId, found);
+      let found: ProfileAnswer | Promise<ProfileAnswer>;
+      try {
+        found = this.lookupProfile(instanceId, browser, extensionId);
+      } catch (e) {
+        found = Promise.reject(e);
+      }
+      if (found instanceof Promise) this.trackLookup(instanceId, found);
+      else answer = found;
     }
     const sessionNonce = typeof msg.sessionNonce === 'string' ? msg.sessionNonce.slice(0, 64) : '';
     const brandVersion = typeof msg.brandVersion === 'string' ? msg.brandVersion : '';
@@ -519,7 +638,8 @@ export class PeerRegistry {
     let peer = this.peers.get(instanceId);
     if (!peer) {
       peer = {
-        instanceId, browser, label: '', profile: '', profileSource: 'none', labelledFull: '', autoFull: '', extensionId, brandVersion, version, gitSha, buildDate,
+        instanceId, browser, label: '', profile: '', profileSource: 'none', labelledFull: '', autoFull: '', extensionId,
+        profileRoot: '', profileDir: '', lookupNote: '', brandVersion, version, gitSha, buildDate,
         ws: null, role: 'parked',
         lastHelloAt: 0, lastFrameAt: Date.now(),
         helloCount: 0, replacedCount: 0, controlledTabId: null,
@@ -532,6 +652,10 @@ export class PeerRegistry {
     // listing of it must drop it.
     const restarted = peer.helloCount > 0 && (!sessionNonce || peer.sessionNonce !== sessionNonce);
     peer.sessionNonce = sessionNonce;
+    if (answer !== undefined) autoFull = sanitizeLabel(PeerRegistry.noteIdentity(peer, answer), FULL_NAME_MAX);
+    else if (legacy || !extensionId) {
+      peer.lookupNote = legacy ? 'extension predates instance ids' : 'hello carried no extensionId (reload the extension)';
+    }
     if (autoFull) peer.autoFull = autoFull;
     // A reconnect replaces the label outright: a cleared one stops matching.
     peer.label = label;

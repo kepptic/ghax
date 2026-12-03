@@ -46,8 +46,7 @@ import * as crypto from 'crypto';
 import { CdpStats, type CdpStatsSnapshot } from './cdp-stats';
 import { actionability, type ActionabilityKind, type ActionabilityResult } from './actionability';
 import { RefRegistry, type RefAllocator } from './ref-registry';
-import { BIND_ALL, PeerRegistry, type Peer, type PeerRole, type BridgeSelection, type BridgeInstance, type ProfileLookup } from './bridge-peers';
-import type { InstalledProfile } from './browser-profiles';
+import { BIND_ALL, PeerRegistry, type Peer, type PeerRole, type BridgeSelection, type BridgeInstance, type ProfileLookup, type InventorySource } from './bridge-peers';
 export { BIND_ALL } from './bridge-peers';
 export type { Peer, PeerRole, BridgeSelectionState, BridgeCandidate, BridgeSelection, BridgeInstance } from './bridge-peers';
 
@@ -209,7 +208,7 @@ export interface BridgeOptions {
   /** Browser profile name lookup (tests). Default reads the browser's profile data. */
   profileLookup?: ProfileLookup;
   /** Installed bridge profiles (tests). Default: installedBridgeProfiles(). */
-  installedProfiles?: () => InstalledProfile[];
+  installedProfiles?: InventorySource;
 }
 /** Commands queued while DEGRADED before we stop pretending and fail fast. */
 const QUEUE_CAP = 32;
@@ -321,6 +320,8 @@ export type ControlledReason = 'switch' | 'reattach';
  */
 class PeerSession {
   state: BridgeSessionState = 'UNBOUND';
+  /** Bound by an explicit `bridge use` (resolved then), not by the --browser filter. */
+  byUse = false;
   sessionToken: string | null = null;
   graceTimer: NodeJS.Timeout | null = null;
   queue: QueuedCommand[] = [];
@@ -994,6 +995,17 @@ export class Bridge extends EventEmitter {
     const { peer, restarted } = this.registry.upsertFromHello(msg, ws);
     if (restarted) this.emit('peer-restart', peer.instanceId);
 
+    // A bound peer coming back resumes only if the filter still names it:
+    // the inventory is re-read, so a second installed match that appeared
+    // meanwhile (or a now-unreadable one) unbinds instead of resuming.
+    const resumeSession = this.bound.get(peer.instanceId);
+    if (resumeSession && !this.bindAll && !resumeSession.byUse) {
+      const verdict = this.registry.recheckResume(peer, this.bindFilter, this.port);
+      if (verdict) {
+        this.unbindOnResume(resumeSession, peer, ws, verdict);
+        return;
+      }
+    }
     const isResume = this.bound.has(peer.instanceId);
     const noBoundPeer = this.bound.size === 0;
     // A rival may take the session only once the incumbent is genuinely gone,
@@ -1065,6 +1077,32 @@ export class Bridge extends EventEmitter {
     }
     this.bindPeer(peer, 'hello-ack', reason, countBind);
     for (const p of promote) this.bindPeer(p, 'role', 'first-bind', countBind);
+  }
+
+  /**
+   * A bound peer reconnected but the filter no longer proves it is the
+   * target: drop its session (queued work fails with the reason), record the
+   * new selection, and park it. Nothing binds until the selector is fixed or
+   * `bridge use` picks one.
+   */
+  private unbindOnResume(session: PeerSession, peer: Peer, ws: WebSocket, selection: BridgeSelection): void {
+    const err = Object.assign(new Error(`bridge: ${selection.message}`), { code: selection.code });
+    for (const p of session.pending.values()) p.reject(err);
+    session.pending.clear();
+    this.rejectControlPending(session.instanceId, () => err);
+    for (const q of session.queue.splice(0)) q.reject(err);
+    for (const w of session.resumeWaiters.splice(0)) w.reject(err);
+    if (session.graceTimer) clearTimeout(session.graceTimer);
+    session.graceTimer = null;
+    session.state = 'EXPIRED';
+    this.bound.delete(session.instanceId);
+    if (this.activeId === session.instanceId) this.activeId = null;
+    this._selection = selection;
+    peer.role = 'parked';
+    this.log(`bridge: hello ${this.registry.describePeer(peer)} → parked (unbound on resume: ${selection.message})`);
+    this.rawSend(ws, { type: 'hello-ack', role: 'parked', daemonId: this.daemonId, graceMs: this.graceMs });
+    this.emit('expired', session.instanceId);
+    this.emit('instances');
   }
 
   /**
@@ -1384,33 +1422,47 @@ export class Bridge extends EventEmitter {
    * refusal that lists every candidate so the caller can name one precisely.
    */
   private matchOne(selector: string): Peer {
-    let matches = this.registry.match(selector);
     const want = selector.trim().toLowerCase();
-    const byId = this.registry.all().some((p) => p.instanceId.toLowerCase().startsWith(want) || this.registry.aliasOf(p.instanceId) === want);
     // A profile name resolves against the INSTALLED profiles first, same rule
-    // as --browser: several → refuse, one → only that browser+profile.
-    const installed = byId ? [] : this.registry.installedFor(selector);
-    if (installed.length > 1) {
-      throw Object.assign(new Error(this.registry.installedAmbiguity(selector, installed)), { code: 'BRIDGE_AMBIGUOUS' });
-    }
-    if (installed.length === 1) matches = this.registry.all().filter((p) => PeerRegistry.isProfilePeer(p, installed[0]));
-    const pending = byId ? [] : this.registry.pendingFor(selector);
-    if (pending.length > 0) {
-      throw Object.assign(
-        new Error(`BRIDGE_NO_CANDIDATE: profile lookup pending for ${pending.map((p) => this.registry.describePeer(p)).join(', ')}, retry`),
-        { code: 'BRIDGE_NO_CANDIDATE' },
-      );
-    }
-    if (matches.length === 0 && installed.length === 1) {
-      throw Object.assign(
-        new Error(`BRIDGE_NO_CANDIDATE: installed profile ${PeerRegistry.describeInstalled(installed[0])} matches '${selector}' but has not connected`),
-        { code: 'BRIDGE_NO_CANDIDATE' },
-      );
+    // as --browser: several → refuse, one → only that browser+profile, an
+    // unreadable inventory → refuse. An alias or instance-id prefix that
+    // happens to equal an installed profile name never overrides that; the
+    // inventory is read once, here, for this decision.
+    const rule = this.registry.resolveInstalled(selector);
+    const known = () => this.instances().map((i) => `${i.browser}·${i.instanceId.slice(0, 6)}`).join(', ') || 'none';
+    let matches: Peer[];
+    if (rule.kind === 'many') {
+      throw Object.assign(new Error(PeerRegistry.installedAmbiguity(selector, rule)), { code: 'BRIDGE_AMBIGUOUS' });
+    } else if (rule.kind === 'incomplete') {
+      // Only an instance id (a unique identity, not a name) still resolves.
+      matches = /^[0-9a-z-]{6,}$/.test(want) ? this.registry.all().filter((p) => p.instanceId.toLowerCase().startsWith(want)) : [];
+      if (matches.length === 0) throw Object.assign(new Error(rule.message), { code: 'BRIDGE_PROFILES_INCOMPLETE' });
+    } else if (rule.kind === 'one') {
+      const pending = this.registry.pendingFor(selector, rule);
+      if (pending.length > 0) {
+        throw Object.assign(
+          new Error(`BRIDGE_NO_CANDIDATE: profile lookup pending for ${pending.map((p) => this.registry.describePeer(p)).join(', ')}, retry`),
+          { code: 'BRIDGE_NO_CANDIDATE' },
+        );
+      }
+      matches = this.registry.all().filter((p) => PeerRegistry.isProfilePeer(p, rule.profile));
+      if (matches.length === 0) {
+        throw Object.assign(new Error(this.registry.notConnectedMessage(rule.profile, selector, known())), { code: 'BRIDGE_NO_CANDIDATE' });
+      }
+    } else {
+      matches = this.registry.match(selector);
+      const byId = this.registry.all().some((p) => p.instanceId.toLowerCase().startsWith(want) || this.registry.aliasOf(p.instanceId) === want);
+      const pending = byId ? [] : this.registry.pendingFor(selector, rule);
+      if (pending.length > 0) {
+        throw Object.assign(
+          new Error(`BRIDGE_NO_CANDIDATE: profile lookup pending for ${pending.map((p) => this.registry.describePeer(p)).join(', ')}, retry`),
+          { code: 'BRIDGE_NO_CANDIDATE' },
+        );
+      }
     }
     if (matches.length === 0) {
-      const known = this.instances().map((i) => `${i.browser}·${i.instanceId.slice(0, 6)}`).join(', ') || 'none';
       throw Object.assign(
-        new Error(`BRIDGE_NO_CANDIDATE: no connected browser matches '${selector}' (seen: ${known})`),
+        new Error(`BRIDGE_NO_CANDIDATE: no connected browser matches '${selector}' (seen: ${known()})`),
         { code: 'BRIDGE_NO_CANDIDATE' },
       );
     }
@@ -1487,6 +1539,7 @@ export class Bridge extends EventEmitter {
     this.initialDesiredControl = null;
 
     const session = new PeerSession(target.instanceId);
+    session.byUse = true;
     session.state = 'BOUND';
     session.sessionToken = crypto.randomBytes(16).toString('hex');
     this.bound.set(target.instanceId, session);

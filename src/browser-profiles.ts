@@ -237,13 +237,14 @@ export async function findProfile(instanceId: string, opts: ProfileLookupOptions
 }
 
 interface CacheEntry {
-  name: string;
+  /** The profile, or null for a remembered miss. */
+  match: ProfileMatch | null;
   /** 0 for a hit (kept for the daemon's life), else when the miss expires. */
   expiresAt: number;
 }
 
 const cache = new Map<string, CacheEntry>();
-const inFlight = new Map<string, Promise<string>>();
+const inFlight = new Map<string, Promise<ProfileMatch | null>>();
 
 function cacheKey(instanceId: string, opts: ProfileLookupOptions): string {
   return `${instanceId}\u0000${(opts.brand ?? '').toLowerCase()}\u0000${opts.extensionId ?? ''}`;
@@ -256,10 +257,10 @@ function cacheSet(key: string, entry: CacheEntry): void {
 }
 
 /**
- * The cached name for one instance without scanning: a string ('' for a
- * remembered miss) when the cache can answer, undefined when a scan is due.
+ * The cached profile for one instance without scanning: a match, null for a
+ * remembered miss, undefined when a scan is due.
  */
-export function cachedProfileName(instanceId: string, opts: ProfileLookupOptions = {}, now = Date.now()): string | undefined {
+export function cachedProfile(instanceId: string, opts: ProfileLookupOptions = {}, now = Date.now()): ProfileMatch | null | undefined {
   const key = cacheKey(instanceId, opts);
   const hit = cache.get(key);
   if (!hit) return undefined;
@@ -267,32 +268,44 @@ export function cachedProfileName(instanceId: string, opts: ProfileLookupOptions
     cache.delete(key);
     return undefined;
   }
-  return hit.name;
+  return hit.match;
+}
+
+/** `cachedProfile(...)` reduced to its name ('' for a miss). */
+export function cachedProfileName(instanceId: string, opts: ProfileLookupOptions = {}, now = Date.now()): string | undefined {
+  const m = cachedProfile(instanceId, opts, now);
+  return m === undefined ? undefined : (m?.name ?? '');
 }
 
 /**
- * `findProfile(...).name` for one instance, cached; '' when it can't be
- * pinned to exactly one named profile. Concurrent calls for the same key share
- * one scan.
+ * `findProfile(...)` for one instance, cached; null when it can't be pinned
+ * to exactly one profile dir. Concurrent calls for the same key share one
+ * scan. A hit carries root + dir, which is what lets the bridge match a peer
+ * to an installed profile by identity rather than by display name.
  */
-export function lookupProfileName(instanceId: string, opts: ProfileLookupOptions = {}): Promise<string> {
-  const cached = cachedProfileName(instanceId, opts);
+export function lookupProfile(instanceId: string, opts: ProfileLookupOptions = {}): Promise<ProfileMatch | null> {
+  const cached = cachedProfile(instanceId, opts);
   if (cached !== undefined) return Promise.resolve(cached);
   const key = cacheKey(instanceId, opts);
   const pending = inFlight.get(key);
   if (pending) return pending;
   const run = (async () => {
-    let name = '';
+    let match: ProfileMatch | null = null;
     try {
-      name = (await findProfile(instanceId, opts))?.name ?? '';
+      match = await findProfile(instanceId, opts);
     } catch {
-      name = '';
+      match = null;
     }
-    cacheSet(key, { name, expiresAt: name ? 0 : Date.now() + MISS_TTL_MS });
-    return name;
+    cacheSet(key, { match, expiresAt: match ? 0 : Date.now() + MISS_TTL_MS });
+    return match;
   })().finally(() => inFlight.delete(key));
   inFlight.set(key, run);
   return run;
+}
+
+/** `lookupProfile(...)` reduced to its name; '' when there is no single named profile. */
+export async function lookupProfileName(instanceId: string, opts: ProfileLookupOptions = {}): Promise<string> {
+  return (await lookupProfile(instanceId, opts))?.name ?? '';
 }
 
 /** Tests only. */
@@ -326,55 +339,148 @@ function familyOfRoot(root: string): string {
   return 'chromium';
 }
 
-function readJsonSync(file: string, max: number): any {
+/** One User Data root whose bridge inventory could not be read completely. */
+export interface InventoryGap {
+  /** Hello family of the root: edge, chrome, or chromium. */
+  brand: string;
+  root: string;
+  /** What could not be read, for the refusal message. */
+  reason: string;
+}
+
+/**
+ * The bridge inventory: every profile with the bridge installed unpacked, plus
+ * every root where a file that could hold one was present but unreadable.
+ * A gap means "a match may be missing here", so selection refuses rather than
+ * call the list exhaustive.
+ */
+export interface BridgeInventory {
+  profiles: InstalledProfile[];
+  incomplete: InventoryGap[];
+}
+
+type JsonRead = { ok: true; value: any } | { ok: false; missing: boolean; reason: string };
+
+/**
+ * A JSON file, told apart three ways: parsed, absent (ENOENT: nothing is
+ * installed there, not a gap), or present but unusable (permissions, not a
+ * regular file, too big, bad JSON), which is a gap.
+ */
+function readJsonFile(file: string, max: number): JsonRead {
+  let st: fs.Stats;
   try {
-    const st = fs.lstatSync(file);
-    if (!st.isFile() || st.size > max) return null;
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    st = fs.lstatSync(file);
+  } catch (e: any) {
+    if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return { ok: false, missing: true, reason: 'missing' };
+    return { ok: false, missing: false, reason: `${path.basename(file)} unreadable (${e?.code ?? 'error'})` };
+  }
+  if (!st.isFile()) return { ok: false, missing: false, reason: `${path.basename(file)} is not a regular file` };
+  if (st.size > max) return { ok: false, missing: false, reason: `${path.basename(file)} is over ${max} bytes` };
+  let text: string;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (e: any) {
+    return { ok: false, missing: false, reason: `${path.basename(file)} unreadable (${e?.code ?? 'error'})` };
+  }
+  try {
+    return { ok: true, value: JSON.parse(text) };
   } catch {
-    return null;
+    return { ok: false, missing: false, reason: `${path.basename(file)} is not valid JSON` };
   }
 }
 
-function hasUnpackedBridge(profileDir: string): boolean {
+/**
+ * Unpacked extension paths registered in one profile, by extension id.
+ * Secure Preferences is read first and wins: an id it lists with a path is
+ * not taken again from Preferences (same as ext_paths in
+ * crates/cli/src/profiles.rs). Returns the unreadable files as gaps.
+ */
+function unpackedExtensions(profileDir: string): { paths: Map<string, string>; gaps: string[] } {
+  const paths = new Map<string, string>();
+  const gaps: string[] = [];
   for (const f of ['Secure Preferences', 'Preferences']) {
-    const settings = readJsonSync(path.join(profileDir, f), MAX_LOCAL_STATE_BYTES)?.extensions?.settings;
+    const r = readJsonFile(path.join(profileDir, f), MAX_LOCAL_STATE_BYTES);
+    if (!r.ok) {
+      if (!r.missing) gaps.push(r.reason);
+      continue;
+    }
+    const settings = r.value?.extensions?.settings;
     if (!settings || typeof settings !== 'object') continue;
-    for (const e of Object.values<any>(settings)) {
+    for (const [id, e] of Object.entries<any>(settings)) {
       const p = typeof e?.path === 'string' ? e.path : '';
-      if (!p || !path.isAbsolute(p)) continue;
-      const name = readJsonSync(path.join(p, 'manifest.json'), 1024 * 1024)?.name;
-      if (typeof name === 'string' && name.toLowerCase().includes('ghax bridge')) return true;
+      if (!p || !path.isAbsolute(p) || paths.has(id)) continue;
+      paths.set(id, p);
     }
   }
-  return false;
+  return { paths, gaps };
+}
+
+/** 'yes' | 'no', or the reason the manifest could not be read. */
+function isBridgeManifest(extPath: string): 'yes' | 'no' | { reason: string } {
+  const r = readJsonFile(path.join(extPath, 'manifest.json'), 1024 * 1024);
+  if (!r.ok) return r.missing ? 'no' : { reason: `${r.reason} at ${extPath}` };
+  const name = r.value?.name;
+  return typeof name === 'string' && name.toLowerCase().includes('ghax bridge') ? 'yes' : 'no';
 }
 
 /**
  * Every profile with the ghax bridge installed unpacked: the same data
- * `ghax bridge profiles` reads (crates/cli/src/profiles.rs). Synchronous and
- * small (one Local State plus two Preferences files per profile), read when a
- * `--browser` selection is decided, never per frame.
+ * `ghax bridge profiles` reads (crates/cli/src/profiles.rs), plus the roots
+ * that could not be read completely. Synchronous, uncached, read at each
+ * `--browser` / `bridge use` decision, never per frame: one Local State plus
+ * two Preferences files per profile (measured ~0.33 ms for 2 roots x 3
+ * profiles in test/bridge-multi-sim.ts).
+ *
+ * A root with no Local State is not installed and is skipped. A Local State,
+ * Preferences or manifest.json that exists but can't be read or parsed is a
+ * gap for that root, never a silent "not installed".
  *
  * shortcut: macOS default roots only (or GHAX_BROWSER_PROFILE_ROOTS, family
  * guessed from the root path); elsewhere, and for --user-data-dir profiles,
- * the list is empty and selection falls back to matching connected peers.
- * Upgrade trigger: the Rust discovery gains Linux/Windows roots.
+ * the inventory is empty and complete, and selection falls back to matching
+ * connected peers. Upgrade trigger: the Rust discovery gains Linux/Windows
+ * roots.
  */
+export function readBridgeInventory(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): BridgeInventory {
+  const inv: BridgeInventory = { profiles: [], incomplete: [] };
+  if (env.GHAX_BROWSER_PROFILE_ROOTS === undefined && platform !== 'darwin') return inv;
+  for (const root of profileRoots('', platform, env)) {
+    const brand = familyOfRoot(root);
+    const gap = (reason: string) => inv.incomplete.push({ brand, root, reason });
+    const ls = readJsonFile(path.join(root, 'Local State'), MAX_LOCAL_STATE_BYTES);
+    if (!ls.ok) {
+      if (!ls.missing) gap(ls.reason);
+      continue;
+    }
+    const info = ls.value?.profile?.info_cache;
+    if (!info || typeof info !== 'object') {
+      gap('Local State has no profile.info_cache');
+      continue;
+    }
+    for (const [dir, entry] of Object.entries<any>(info)) {
+      const { paths, gaps } = unpackedExtensions(path.join(root, dir));
+      for (const g of gaps) gap(`${dir}: ${g}`);
+      let found = false;
+      for (const p of paths.values()) {
+        const m = isBridgeManifest(p);
+        if (m === 'yes') found = true;
+        else if (m !== 'no') gap(`${dir}: ${m.reason}`);
+      }
+      if (!found) continue;
+      const name = typeof entry?.name === 'string' && entry.name ? entry.name : dir;
+      inv.profiles.push({ family: brand, root, dir, name });
+    }
+  }
+  return inv;
+}
+
+/** Profiles only; prefer readBridgeInventory, which also reports gaps. */
 export function installedBridgeProfiles(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
 ): InstalledProfile[] {
-  if (env.GHAX_BROWSER_PROFILE_ROOTS === undefined && platform !== 'darwin') return [];
-  const out: InstalledProfile[] = [];
-  for (const root of profileRoots('', platform, env)) {
-    const info = readJsonSync(path.join(root, 'Local State'), MAX_LOCAL_STATE_BYTES)?.profile?.info_cache;
-    if (!info || typeof info !== 'object') continue;
-    for (const [dir, entry] of Object.entries<any>(info)) {
-      if (!hasUnpackedBridge(path.join(root, dir))) continue;
-      const name = typeof entry?.name === 'string' && entry.name ? entry.name : dir;
-      out.push({ family: familyOfRoot(root), root, dir, name });
-    }
-  }
-  return out;
+  return readBridgeInventory(platform, env).profiles;
 }

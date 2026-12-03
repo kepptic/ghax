@@ -1965,6 +1965,19 @@ fn selection_failure(body: &serde_json::Value) -> Option<String> {
     {
         return Some(m.to_string());
     }
+    // Installed-profile verdicts (several installed matches, the one match not
+    // connected, an unreadable inventory) are decided from disk, not from the
+    // connected rows: the rows alone would read "0 browsers match (none)".
+    // The daemon's message names the profiles, the unread files and any peer
+    // whose profile lookup failed.
+    let code = sel.get("code").and_then(|v| v.as_str()).unwrap_or("");
+    if let Some(m) = sel.get("message").and_then(|v| v.as_str()).filter(|m| {
+        code == "BRIDGE_PROFILES_INCOMPLETE"
+            || m.contains("installed profile")
+            || m.contains("installed browser profiles")
+    }) {
+        return Some(m.to_string());
+    }
     Some(if state == "ambiguous" {
         let head = match filter {
             Some(f) => format!(
@@ -2240,6 +2253,35 @@ mod tests {
         let msg = selection_failure(&body).expect("no-candidate must fail attach");
         assert!(msg.contains("matches --browser edge"), "{msg}");
         assert!(msg.contains("chrome · - · ccc333 · :9224"), "{msg}");
+    }
+
+    #[test]
+    fn selection_failure_prints_the_daemon_message_for_installed_profile_verdicts() {
+        let cases = [
+            (
+                "ambiguous",
+                "BRIDGE_AMBIGUOUS",
+                "BRIDGE_AMBIGUOUS: 2 installed browser profiles match 'kepptic' (edge:KEPPTIC (Profile 2), chrome:Kepptic (Profile 5)); pick one",
+            ),
+            (
+                "no-candidate",
+                "BRIDGE_NO_CANDIDATE",
+                "BRIDGE_NO_CANDIDATE: installed profile edge:KEPPTIC (Profile 2) matches --browser kepptic but has not connected; unresolved peers (not bound, identity unproven): edge·abc123: profile lookup found no single profile dir holding this instance",
+            ),
+            (
+                "no-candidate",
+                "BRIDGE_PROFILES_INCOMPLETE",
+                "BRIDGE_PROFILES_INCOMPLETE: can't verify 'kepptic' is unique: chrome /x/Google/Chrome: Local State unreadable (EACCES); use edge:kepptic",
+            ),
+        ];
+        for (state, code, message) in cases {
+            let body = serde_json::json!({ "selection": {
+                "state": state, "code": code, "filter": "kepptic", "message": message, "instances": [],
+            }});
+            let msg = selection_failure(&body).expect("must fail attach");
+            assert_eq!(msg, message);
+            assert!(!msg.contains("(none)"), "{msg}");
+        }
     }
 
     /// Serve `/bridge-status` bodies from `body_for(elapsed)` on a loopback
