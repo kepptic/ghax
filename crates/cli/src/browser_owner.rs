@@ -19,11 +19,6 @@ pub fn port_is_bindable(port: u16) -> bool {
     TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
-/// First bindable port in `[start, start+count)`.
-pub fn find_unbound_port(start: u16, count: u16) -> Option<u16> {
-    (start..start.saturating_add(count)).find(|&p| port_is_bindable(p))
-}
-
 /// The `--user-data-dir` of the process listening on `port`.
 /// `Some(None)` = found the process, it has no --user-data-dir (default
 /// profile). `None` = couldn't tell.

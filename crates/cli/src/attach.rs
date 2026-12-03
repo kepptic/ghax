@@ -36,6 +36,18 @@ const PORT_RANGE: u16 = 9; // probes 9222..=9230 inclusive
 // `--launch` scans further: bridge daemons sit on 9223-9232 and other
 // sessions' scratch browsers fill the low ports.
 const LAUNCH_PORT_RANGE: u16 = 64;
+// The bridge extension dials only 9223-9232. A scratch browser's CDP
+// listener there locks bridge daemons out, so auto-pick never lands in it.
+const BRIDGE_PORT_FIRST: u16 = 9223;
+const BRIDGE_PORT_LAST: u16 = 9232;
+
+fn in_bridge_range(port: u16) -> bool {
+    (BRIDGE_PORT_FIRST..=BRIDGE_PORT_LAST).contains(&port)
+}
+
+fn pick_launch_port(bindable: impl Fn(u16) -> bool) -> Option<u16> {
+    (PORT_BASE..PORT_BASE + LAUNCH_PORT_RANGE).find(|&p| !in_bridge_range(p) && bindable(p))
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Browser types — mirror browser-launch.ts
@@ -1540,7 +1552,7 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
             }
             launch_port = port;
         } else {
-            match crate::browser_owner::find_unbound_port(PORT_BASE, LAUNCH_PORT_RANGE) {
+            match pick_launch_port(crate::browser_owner::port_is_bindable) {
                 Some(p) => {
                     if p != PORT_BASE {
                         println!(":{PORT_BASE} in use — using :{p}");
@@ -2371,6 +2383,14 @@ mod tests {
         }
         // A pre-phase-1 daemon has no `selection` at all.
         assert!(selection_failure(&serde_json::json!({ "connected": false })).is_none());
+    }
+
+    #[test]
+    fn launch_port_skips_the_bridge_range() {
+        assert_eq!(pick_launch_port(|_| true), Some(9222));
+        assert_eq!(pick_launch_port(|p| p != 9222), Some(9233));
+        assert_eq!(pick_launch_port(|p| p > 9240), Some(9241));
+        assert_eq!(pick_launch_port(|_| false), None);
     }
 
     #[test]
