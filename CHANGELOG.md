@@ -6,7 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-_No changes yet._
+### Fixed
+
+- `BRIDGE_NO_CANDIDATE` (profile has no window) now prints the exact command that opens a window in that profile. `open -a <browser> --args --profile-directory=...` ignores the profile when the browser is already running, so agents following the old hint opened a window in the wrong profile and waited.
 
 ## [0.21.0] - 2026-12-03
 ### Added
