@@ -186,6 +186,12 @@ Rules and caveats:
 - **Launching a new CDP instance requires user approval** — it spawns a
   visible second browser. Ask unless told otherwise. (The bridge, by
   contrast, drives the browser they already have.)
+- **Opening a window in a given profile** (`BRIDGE_NO_CANDIDATE` ... has not
+  connected): run the browser binary, e.g.
+  `"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --profile-directory="Profile 3" about:blank &`.
+  `open -a/-na ... --args --profile-directory=` drops the args when the browser
+  is running, so the window opens in the last-used profile (measured
+  2026-12-04). The error message prints the exact command.
 - **Dock-icon hijack:** if a custom-data-dir instance is the only Edge
   running, the Dock icon and `open -a "Microsoft Edge"` open windows
   in the *automation* profile — to the user it looks like their

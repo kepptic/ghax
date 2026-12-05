@@ -1546,6 +1546,10 @@ async function main(): Promise<void> {
     const r = reg.decide('KEPPTIC', 9223);
     assert(r.winners.length === 0 && r.selection.code === 'BRIDGE_NO_CANDIDATE', `got ${r.selection.code}`);
     assert(/installed profile edge:KEPPTIC \(Profile 2\).*has not connected/.test(r.selection.message!), r.selection.message!);
+    const real = { family: 'edge', root: '/Users/x/Library/Application Support/Microsoft Edge', dir: 'Profile 3', name: 'KEPPTIC' };
+    assert(PeerRegistry.openWindowCommand(real) === '"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --profile-directory="Profile 3" about:blank &', String(PeerRegistry.openWindowCommand(real)));
+    assert(PeerRegistry.openWindowCommand({ ...real, root: '/Users/x/Library/Application Support/Google/Chrome Beta' })!.includes('Google Chrome Beta.app'), 'chrome beta app');
+    assert(PeerRegistry.openWindowCommand(KEPPTIC_EDGE) === null, 'non-macOS root gives no command');
     // No installed match: the connected-peer rule still applies.
     const none = new PeerRegistry(() => {}, () => 'Kepptic', () => []);
     none.upsertFromHello({ instanceId: 'chrome-x', browser: 'chrome', extensionId: EXT }, fakeOpen());

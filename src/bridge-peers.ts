@@ -239,6 +239,28 @@ export class PeerRegistry {
       && p.profileDir === prof.dir;
   }
 
+  /**
+   * Shell command that opens a window in that profile without raising it.
+   * `open -a <app> --args ...` drops the args when the browser is already
+   * running, so the window lands in the last-used profile; the binary hands
+   * --profile-directory to the running instance.
+   */
+  static openWindowCommand(i: InstalledProfile): string | null {
+    const apps: [string, string][] = [
+      ['/Google/Chrome Beta', 'Google Chrome Beta'],
+      ['/Google/Chrome Canary', 'Google Chrome Canary'],
+      ['/Google/Chrome', 'Google Chrome'],
+      ['/Microsoft Edge Beta', 'Microsoft Edge Beta'],
+      ['/Microsoft Edge Dev', 'Microsoft Edge Dev'],
+      ['/Microsoft Edge', 'Microsoft Edge'],
+      ['/Chromium', 'Chromium'],
+    ];
+    if (!i.root.includes('/Library/Application Support/')) return null;
+    const hit = apps.find(([suffix]) => i.root.endsWith(suffix));
+    if (!hit) return null;
+    return `"/Applications/${hit[1]}.app/Contents/MacOS/${hit[1]}" --profile-directory="${i.dir}" about:blank &`;
+  }
+
   static describeInstalled(i: InstalledProfile): string {
     return `${i.family}:${i.name} (${i.dir})`;
   }
@@ -263,8 +285,9 @@ export class PeerRegistry {
     const unresolved = this.all()
       .filter((p) => p.ws?.readyState === WebSocket.OPEN && p.browser.toLowerCase() === prof.family && (p.profileRoot === '' || p.profileDir === ''))
       .map((p) => `${this.describePeer(p)}: ${p.lookupNote || 'profile not resolved yet'}`);
+    const cmd = PeerRegistry.openWindowCommand(prof);
     const tail = unresolved.length > 0 ? `; unresolved peers (not bound, identity unproven): ${unresolved.join('; ')}` : '';
-    return `BRIDGE_NO_CANDIDATE: installed profile ${PeerRegistry.describeInstalled(prof)} matches --browser ${selector} but has not connected; open a window in that profile${tail} (seen: ${seen || 'none'})`;
+    return `BRIDGE_NO_CANDIDATE: installed profile ${PeerRegistry.describeInstalled(prof)} matches --browser ${selector} but has not connected; open a window in that profile${cmd ? ` (${cmd}, not \`open -a\`, which ignores the profile when the browser is running)` : ''}${tail} (seen: ${seen || 'none'})`;
   }
 
   get(instanceId: string): Peer | undefined {
