@@ -6,6 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+_No changes yet._
+
+## [0.21.1] - 2026-12-05
 ### Fixed
 
 - `BRIDGE_NO_CANDIDATE` (profile has no window) now prints the exact command that opens a window in that profile. `open -a <browser> --args --profile-directory=...` ignores the profile when the browser is already running, so agents following the old hint opened a window in the wrong profile and waited.
@@ -2017,7 +2020,8 @@ triples (macOS x64/ARM, Linux x64/ARM, Windows x64).
 - `--json` flag on every command for machine-readable output.
 - `bun build --compile` single-binary CLI + Node ESM daemon bundle.
 
-[Unreleased]: https://github.com/kepptic/ghax/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/kepptic/ghax/compare/v0.21.1...HEAD
+[0.21.1]: https://github.com/kepptic/ghax/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/kepptic/ghax/compare/v0.20.3...v0.21.0
 [0.20.3]: https://github.com/kepptic/ghax/compare/v0.20.2...v0.20.3
 [0.20.2]: https://github.com/kepptic/ghax/compare/v0.20.1...v0.20.2
