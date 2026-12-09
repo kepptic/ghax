@@ -6,7 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-_No changes yet._
+### Fixed
+
+- Bridge popup: the connection list no longer rebuilds on every 1 s status poll, which wiped any text you were selecting (the tab id, for one). It redraws only when a connection changes, and waits while a selection sits in the list. The tab id has a Copy button.
 
 ## [0.21.1] - 2026-12-05
 ### Fixed

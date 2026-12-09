@@ -97,7 +97,23 @@ function renderRow(conn) {
   if (conn.controlledTabId != null) {
     const info = document.createElement('div');
     info.className = 'tabInfo';
-    info.textContent = `tab id: ${conn.controlledTabId}`;
+    info.appendChild(document.createTextNode('tab id: '));
+    const id = document.createElement('code');
+    id.textContent = String(conn.controlledTabId);
+    info.appendChild(id);
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'copy';
+    copy.textContent = 'Copy';
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(String(conn.controlledTabId));
+        flashSaved('tab id copied');
+      } catch {
+        errEl.textContent = 'copy failed — select the id and press ⌘C';
+      }
+    });
+    info.appendChild(copy);
     row.appendChild(info);
   }
 
@@ -116,12 +132,21 @@ function renderRow(conn) {
   return row;
 }
 
+// The poll runs every second; see popup-view.js for why a redraw is skipped.
+let lastViewKey = null;
+
+function selectionInList() {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+  return list.contains(sel.getRangeAt(0).commonAncestorContainer);
+}
+
 function render(status) {
-  const all = Array.isArray(status?.connections) ? status.connections : [];
-  // A port nobody is listening on is noise: show a connection only once it has
-  // reached a daemon, or once it has something to say (a rejection, or a tab
-  // it still wants back).
-  const live = all.filter((c) => c.connected || c.dormantReason || c.controlledTabId != null);
+  const key = popupViewKey(status);
+  if (!shouldRender(lastViewKey, key, selectionInList())) return;
+  lastViewKey = key;
+  // A port nobody is listening on is noise (see liveConnections).
+  const live = liveConnections(status);
   list.textContent = '';
   for (const conn of live) list.appendChild(renderRow(conn));
   emptyEl.textContent = live.length
