@@ -6,7 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-_No changes yet._
+### Added
+
+- `ghax fetch <url> --query '<words>' [--query ...] [--top N] [--full]`: load a page in its own background tab (your logins apply), close it, and print only the heading sections that match each query, ranked with BM25 (top 3, at most 800 B each, with heading path, size and a total-size footer). The tab the daemon was driving stays the active one. Works on CDP and over the bridge. Meant to keep whole pages out of an agent's context: a 10.8 KB doc page came back as 2.7 KB holding both answers.
 
 ## [0.21.2] - 2026-12-12
 ### Fixed

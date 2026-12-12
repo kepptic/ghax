@@ -1,0 +1,188 @@
+/**
+ * `ghax fetch <url> --query <q>`: split a page's markdown into heading
+ * sections and rank them per query with BM25, so an agent reads the 1-2 KB
+ * that answers its question instead of a 100 KB page. Pure: no browser, no
+ * daemon state (test/fetch-rank-unit.ts covers it).
+ */
+
+export interface Chunk {
+  /** Heading trail, e.g. "Install > macOS". Empty before the first heading. */
+  path: string;
+  text: string;
+  bytes: number;
+}
+
+export interface RankedChunk extends Chunk {
+  score: number;
+}
+
+export const MAX_CHUNK_BYTES = 4096;
+export const MAX_SNIPPET_BYTES = 800;
+
+const byteLen = (s: string): number => Buffer.byteLength(s, 'utf8');
+
+/**
+ * Split markdown by heading. A section over MAX_CHUNK_BYTES is cut at blank
+ * lines; a fenced code block stays whole when it fits in one chunk.
+ */
+export function chunkMarkdown(md: string): Chunk[] {
+  const lines = md.split('\n');
+  const trail: string[] = [];
+  const chunks: Chunk[] = [];
+  let buf: string[] = [];
+  let path = '';
+
+  const flush = (): void => {
+    const body = buf.join('\n').trim();
+    buf = [];
+    if (!body) return;
+    for (const piece of splitBySize(body)) chunks.push({ path, text: piece, bytes: byteLen(piece) });
+  };
+
+  let inFence = false;
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) inFence = !inFence;
+    const h = inFence ? null : /^(#{1,6})\s+(.*\S)\s*$/.exec(line);
+    if (h) {
+      flush();
+      const level = h[1].length;
+      trail.length = level - 1;
+      trail[level - 1] = h[2];
+      path = trail.filter(Boolean).join(' > ');
+      continue;
+    }
+    buf.push(line);
+  }
+  flush();
+  return chunks;
+}
+
+/** Cut a section into ≤MAX_CHUNK_BYTES pieces at paragraph breaks, fences whole. */
+function splitBySize(body: string): string[] {
+  if (byteLen(body) <= MAX_CHUNK_BYTES) return [body];
+  // Paragraphs, with each fenced block kept as one unit.
+  const units: string[] = [];
+  let cur: string[] = [];
+  let inFence = false;
+  for (const line of body.split('\n')) {
+    if (/^\s*```/.test(line)) inFence = !inFence;
+    if (!inFence && line.trim() === '' && cur.length) {
+      units.push(cur.join('\n'));
+      cur = [];
+      continue;
+    }
+    cur.push(line);
+  }
+  if (cur.length) units.push(cur.join('\n'));
+
+  const out: string[] = [];
+  let acc = '';
+  for (const u of units) {
+    const next = acc ? `${acc}\n\n${u}` : u;
+    if (byteLen(next) <= MAX_CHUNK_BYTES) {
+      acc = next;
+      continue;
+    }
+    if (acc) out.push(acc);
+    // A single unit bigger than a chunk (a huge paragraph or code block) is
+    // hard-cut; nothing else can keep it inside the budget.
+    acc = u;
+    while (byteLen(acc) > MAX_CHUNK_BYTES) {
+      const cut = truncateBytes(acc, MAX_CHUNK_BYTES);
+      out.push(cut);
+      acc = acc.slice(cut.length);
+    }
+  }
+  if (acc.trim()) out.push(acc);
+  return out;
+}
+
+/** Longest prefix of `s` within `max` UTF-8 bytes, never splitting a code point. */
+export function truncateBytes(s: string, max: number): string {
+  if (byteLen(s) <= max) return s;
+  let lo = 0;
+  let hi = s.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (byteLen(s.slice(0, mid)) <= max) lo = mid;
+    else hi = mid - 1;
+  }
+  // Don't end on a lone high surrogate.
+  if (lo > 0 && /[\uD800-\uDBFF]/.test(s[lo - 1])) lo--;
+  return s.slice(0, lo);
+}
+
+export function tokenize(s: string): string[] {
+  return s.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
+}
+
+/**
+ * BM25 (k1 1.2, b 0.75) over the chunks; the heading path counts as text so
+ * a query that names a section finds it. Chunks scoring 0 are dropped.
+ */
+export function rankChunks(chunks: Chunk[], query: string, top: number): RankedChunk[] {
+  const terms = [...new Set(tokenize(query))];
+  if (!terms.length || !chunks.length) return [];
+  const docs = chunks.map((c) => tokenize(`${c.path} ${c.text}`));
+  const avg = docs.reduce((n, d) => n + d.length, 0) / docs.length || 1;
+  const df = new Map<string, number>();
+  for (const d of docs) for (const t of new Set(d)) df.set(t, (df.get(t) ?? 0) + 1);
+  const N = docs.length;
+  const k1 = 1.2;
+  const b = 0.75;
+  const scored = chunks.map((c, i) => {
+    const d = docs[i];
+    const tf = new Map<string, number>();
+    for (const t of d) tf.set(t, (tf.get(t) ?? 0) + 1);
+    let score = 0;
+    for (const t of terms) {
+      const f = tf.get(t);
+      if (!f) continue;
+      const n = df.get(t) ?? 0;
+      const idf = Math.log(1 + (N - n + 0.5) / (n + 0.5));
+      score += idf * ((f * (k1 + 1)) / (f + k1 * (1 - b + (b * d.length) / avg)));
+    }
+    return { ...c, score };
+  });
+  return scored
+    .filter((c) => c.score > 0)
+    .sort((a, b2) => b2.score - a.score)
+    .slice(0, Math.max(1, top));
+}
+
+export interface FetchQueryResult {
+  query: string;
+  chunks: Array<{ path: string; bytes: number; score: number; text: string; truncated: boolean }>;
+}
+
+export function answerQueries(md: string, queries: string[], top: number): {
+  chunkCount: number; results: FetchQueryResult[];
+} {
+  const chunks = chunkMarkdown(md);
+  const results = queries.map((query) => ({
+    query,
+    chunks: rankChunks(chunks, query, top).map((c) => {
+      const text = truncateBytes(c.text, MAX_SNIPPET_BYTES);
+      return { path: c.path, bytes: c.bytes, score: Math.round(c.score * 100) / 100, text, truncated: text.length < c.text.length };
+    }),
+  }));
+  return { chunkCount: chunks.length, results };
+}
+
+/** Plain-text rendering for the CLI. */
+export function renderFetch(r: {
+  url: string; title: string; totalBytes: number; chunkCount: number; results: FetchQueryResult[];
+}): string {
+  const out: string[] = [];
+  for (const q of r.results) {
+    out.push(`## query: ${q.query}`);
+    if (!q.chunks.length) out.push('(no matching section)');
+    for (const c of q.chunks) {
+      out.push(`### ${c.path || '(top of page)'}  [${c.bytes} B, score ${c.score}]`);
+      out.push(c.text + (c.truncated ? '\n…' : ''));
+    }
+    out.push('');
+  }
+  out.push(`-- ${r.title || r.url}: ${r.totalBytes} B in ${r.chunkCount} sections. More: --top N, or --full for the whole page as markdown.`);
+  return out.join('\n');
+}

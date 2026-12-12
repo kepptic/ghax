@@ -399,6 +399,9 @@ fn dispatch_inner(cfg: &Config, verb: &str, rest: &[String]) -> Result<i32> {
             simple(cfg, "newWindow", parsed)
         }
 
+        // `--full` is a switch: it must not swallow the URL after it.
+        "fetch" => crate::fetch::cmd_fetch(cfg, &parse_switches(rest, &["full"])),
+
         "new-tab" => {
             let parsed = args::parse(rest);
             simple(cfg, "newTab", parsed)
