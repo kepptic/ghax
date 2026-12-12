@@ -6,7 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-_No changes yet._
+### Fixed
+
+- `ghax detach` only sends SIGTERM to the state file's pid after checking, with `ps`, that it is still `node … ghax-daemon.mjs`. A pid left behind by a crash or reboot can be reused by any app, and detach used to signal it blind.
 
 ## [0.21.2] - 2026-12-12
 ### Fixed

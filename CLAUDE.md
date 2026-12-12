@@ -151,6 +151,15 @@ WITH a non-default `--user-data-dir` (Edge 150+/Chrome 136+ ignore the port on
 the default profile). `ghax attach --launch` does both. Bigger changes also run
 `npm run test:cross-browser` and `npm run test:benchmark`.
 
+**Stopping a daemon:** `GHAX_STATE_FILE=<its state file> ghax detach`, which
+checks the recorded pid is still the daemon before signalling it. Never
+`pkill -f ghax-daemon` (or any `pkill`/`pgrep -f` on a common word): the
+pattern also matches the agent's own shell wrappers, and on macOS an option
+placed AFTER the pattern (`pkill -f pat -n`, `pkill -f pat -P 1`) becomes
+another pattern. On 2026-12-12 `-n` and `1` matched hundreds of processes and
+killed VS Code's extension host, renderer and terminals. If a pid has no state
+file, check `ps -o command= -p <pid>` first and `kill <pid>` only that pid.
+
 ## Before committing
 
 1. Typecheck, lint, fmt, clippy and smoke pass.
