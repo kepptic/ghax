@@ -1685,7 +1685,7 @@ register('fetch', async (ctx, args, opts) => {
   const top = opts.top !== undefined ? Number(opts.top) : 3;
   if (!Number.isInteger(top) || top < 1 || top > 50) throw new DaemonError(`fetch: --top must be 1-50, got '${String(opts.top)}'`, 2);
   const timeoutMs = opts.timeout !== undefined ? Number(opts.timeout) : 15_000;
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new DaemonError(`fetch: --timeout must be a positive ms value, got '${String(opts.timeout)}'`, 2);
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) throw new DaemonError(`fetch: --timeout must be a positive whole number of ms, got '${String(opts.timeout)}'`, 2);
 
   const previous = ctx.activePageId;
   let page: { url: string; title: string; markdown: string };

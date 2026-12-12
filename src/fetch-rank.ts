@@ -22,6 +22,19 @@ export const MAX_SNIPPET_BYTES = 800;
 const byteLen = (s: string): number => Buffer.byteLength(s, 'utf8');
 
 /**
+ * Fence state after `line`: the open fence's backtick count, 0 when outside.
+ * As in CommonMark, only a run at least as long as the opener closes it, so
+ * a ``` line inside a ```` block is code, not a fence.
+ */
+export function fenceAfter(line: string, open: number): number {
+  const m = /^\s*(`{3,})/.exec(line);
+  if (!m) return open;
+  const n = m[1].length;
+  if (open === 0) return n;
+  return n >= open && line.trim() === m[1] ? 0 : open;
+}
+
+/**
  * Split markdown by heading. A section over MAX_CHUNK_BYTES is cut at blank
  * lines; a fenced code block stays whole when it fits in one chunk.
  */
@@ -39,10 +52,10 @@ export function chunkMarkdown(md: string): Chunk[] {
     for (const piece of splitBySize(body)) chunks.push({ path, text: piece, bytes: byteLen(piece) });
   };
 
-  let inFence = false;
+  let fence = 0;
   for (const line of lines) {
-    if (/^\s*```/.test(line)) inFence = !inFence;
-    const h = inFence ? null : /^(#{1,6})\s+(.*\S)\s*$/.exec(line);
+    fence = fenceAfter(line, fence);
+    const h = fence ? null : /^(#{1,6})\s+(.*\S)\s*$/.exec(line);
     if (h) {
       flush();
       const level = h[1].length;
@@ -63,10 +76,10 @@ function splitBySize(body: string): string[] {
   // Paragraphs, with each fenced block kept as one unit.
   const units: string[] = [];
   let cur: string[] = [];
-  let inFence = false;
+  let fence = 0;
   for (const line of body.split('\n')) {
-    if (/^\s*```/.test(line)) inFence = !inFence;
-    if (!inFence && line.trim() === '' && cur.length) {
+    fence = fenceAfter(line, fence);
+    if (!fence && line.trim() === '' && cur.length) {
       units.push(cur.join('\n'));
       cur = [];
       continue;

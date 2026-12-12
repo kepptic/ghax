@@ -98,7 +98,8 @@ Tab:
                                   #   the page sections matching each query
                                   #   (BM25, top 3, <=800 B each). --full prints
                                   #   the whole page as markdown. Your current
-                                  #   tab stays the one this daemon drives
+                                  #   tab stays the one this daemon drives, but
+                                  #   its @e refs are cleared: snapshot again
   goto <url> [--stable]           # --stable also waits for the DOM to settle
   back | forward | reload
   eval <js> [--timeout <ms>] [--no-wait]

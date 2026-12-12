@@ -29,6 +29,10 @@ check('the code fence stays in its section', chunks.some((c) => c.path === 'Guid
 const fenceHash = chunkMarkdown('## A\n```\n# not a heading\n```\n');
 check('a # inside a fence is not a heading', fenceHash.length === 1 && fenceHash[0].path === 'A');
 
+const nested = chunkMarkdown('## Docs\n````\n```js\nx\n```\n# fake heading\n````\n## After\ntext');
+check('a ``` line inside a ```` fence neither closes it nor lets # become a heading',
+  nested.map((c) => c.path).join('|') === 'Docs|After', JSON.stringify(nested.map((c) => c.path)));
+
 const top = rankChunks(chunks, 'proxy https', 1);
 check('BM25 ranks the proxy section first', top[0]?.path === 'Guide > Proxy settings', top[0]?.path);
 check('heading words count', rankChunks(chunks, 'windows', 1)[0]?.path === 'Guide > Install > Windows');

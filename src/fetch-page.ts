@@ -44,7 +44,15 @@ export function pageMarkdownExpression(settleMs: number, timeoutMs: number): str
       if (hidden(node) && !node.closest('details')) continue;
       const h = /^H([1-6])$/.exec(tag);
       if (h) { out.push({ block: '#'.repeat(Number(h[1])) + ' ' + clean(node.textContent || '') }); continue; }
-      if (tag === 'PRE') { out.push({ block: '\\u0060\\u0060\\u0060\\n' + (node.textContent || '').replace(/\\n+$/, '') + '\\n\\u0060\\u0060\\u0060' }); continue; }
+      if (tag === 'PRE') {
+        // A fence one backtick longer than any backtick run in the code, so
+        // a code sample that itself shows a fence can't close this one.
+        const code = (node.textContent || '').replace(/\\n+$/, '');
+        const longest = Math.max(2, ...(code.match(/\\u0060+/g) || []).map((r) => r.length));
+        const fence = '\\u0060'.repeat(longest + 1);
+        out.push({ block: fence + '\\n' + code + '\\n' + fence });
+        continue;
+      }
       if (tag === 'LI') { out.push({ block: '- ' + clean(node.textContent || '') }); continue; }
       if (tag === 'TR') { out.push({ block: '| ' + [...node.children].map((c) => clean(c.textContent || '')).join(' | ') + ' |' }); continue; }
       if (tag === 'BR') { out.push({ block: '' }); continue; }
