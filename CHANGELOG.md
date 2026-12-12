@@ -6,6 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+_No changes yet._
+
+## [0.21.3] - 2026-12-12
 ### Fixed
 
 - `ghax detach` only sends SIGTERM to the state file's pid after checking, with `ps`, that it is still `node … ghax-daemon.mjs`. A pid left behind by a crash or reboot can be reused by any app, and detach used to signal it blind.
@@ -2031,7 +2034,8 @@ triples (macOS x64/ARM, Linux x64/ARM, Windows x64).
 - `--json` flag on every command for machine-readable output.
 - `bun build --compile` single-binary CLI + Node ESM daemon bundle.
 
-[Unreleased]: https://github.com/kepptic/ghax/compare/v0.21.2...HEAD
+[Unreleased]: https://github.com/kepptic/ghax/compare/v0.21.3...HEAD
+[0.21.3]: https://github.com/kepptic/ghax/compare/v0.21.2...v0.21.3
 [0.21.2]: https://github.com/kepptic/ghax/compare/v0.21.1...v0.21.2
 [0.21.1]: https://github.com/kepptic/ghax/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/kepptic/ghax/compare/v0.20.3...v0.21.0

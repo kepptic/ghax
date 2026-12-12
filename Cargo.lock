@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "ghax"
-version = "0.21.2"
+version = "0.21.3"
 dependencies = [
  "anyhow",
  "ctrlc",
