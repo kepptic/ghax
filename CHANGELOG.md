@@ -10,6 +10,10 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Bridge popup: the connection list no longer rebuilds on every 1 s status poll, which wiped any text you were selecting (the tab id, for one). It redraws only when a connection changes, and waits while a selection sits in the list. The tab id has a Copy button.
 
+### Security
+
+- CLI: `serde_json` 1.0.157 and `serde` 1.0.230, clearing three `serde_json` advisories (stack overflow on deep input, RawValue validation skip, non-UTF-8 error text) and the yanked `serde` 1.0.229.
+
 ## [0.21.1] - 2026-12-05
 ### Fixed
 
