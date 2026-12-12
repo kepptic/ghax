@@ -193,7 +193,15 @@ export function answerQueries(md: string, queries: string[], top: number): {
 }
 
 /** Page text on one line, so it can't start a line of its own. */
-const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
+const oneLine = (s: string): string => stripControls(s).replace(/\s+/g, ' ').trim();
+
+/** C0/C1 controls (ESC included) except tab and \n: they could move a terminal cursor. */
+// oxlint-disable-next-line no-control-regex -- matching controls is the point
+const stripControls = (s: string): string => s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
+
+/** Split on every line terminator a terminal or a model may honour, not just \n. */
+const pageLines = (s: string): string[] =>
+  stripControls(s.replace(/\r\n|[\r\v\f\u0085\u2028\u2029]/g, '\n')).split('\n');
 
 /**
  * Plain-text rendering for the CLI. Every line of page text is prefixed
@@ -209,7 +217,7 @@ export function renderFetch(r: {
     if (!q.chunks.length) out.push('(no matching section)');
     for (const c of q.chunks) {
       out.push(`### section: ${oneLine(c.path) || '(top of page)'}  [${c.bytes} B, score ${c.score}]`);
-      for (const line of (c.text + (c.truncated ? '\n…' : '')).split('\n')) out.push(`| ${line}`);
+      for (const line of pageLines(c.text + (c.truncated ? '\n…' : ''))) out.push(`| ${line}`);
     }
     out.push('');
   }
