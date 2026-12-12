@@ -23,6 +23,7 @@
     "test:browser-profiles": "tsx test/browser-profiles-unit.ts",
     "test:release": "bash test/release-bump.sh",
     "test:native-messaging": "tsx test/native-messaging-unit.ts",
+    "test:popup-view": "tsx test/popup-view-unit.ts",
     "test:bridge-sim": "tsx test/bridge-sim.ts",
     "test:bridge-multi-sim": "tsx test/bridge-multi-sim.ts",
     "test:bridge-live": "tsx test/bridge-live.ts",
