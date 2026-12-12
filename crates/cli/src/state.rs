@@ -373,6 +373,37 @@ pub fn is_process_alive(pid: i32) -> bool {
     unsafe { libc_kill(pid, 0) == 0 }
 }
 
+/// True only when `pid` is running the ghax daemon bundle. A state file's pid
+/// can outlive its daemon (crash, reboot) and be reused by any process, so
+/// nothing signals a recorded pid without this check.
+#[cfg(unix)]
+pub fn pid_is_ghax_daemon(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    std::process::Command::new("ps")
+        .args(["-o", "command=", "-p", &pid.to_string()])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .is_some_and(|o| is_daemon_command(&String::from_utf8_lossy(&o.stdout)))
+}
+
+#[cfg(not(unix))]
+pub fn pid_is_ghax_daemon(_pid: i32) -> bool {
+    false
+}
+
+/// `node … ghax-daemon.mjs` (any path), not a shell whose text mentions it.
+pub fn is_daemon_command(cmd: &str) -> bool {
+    let mut words = cmd.split_whitespace();
+    let Some(exe) = words.next() else {
+        return false;
+    };
+    let exe_name = exe.rsplit('/').next().unwrap_or(exe);
+    exe_name.starts_with("node") && words.any(|w| w.ends_with("ghax-daemon.mjs"))
+}
+
 #[cfg(unix)]
 unsafe extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
@@ -629,6 +660,33 @@ mod tests {
             other => panic!("expected Adopt, got {other:?}"),
         }
         assert!(!bad.exists(), "dead unreadable entry should be pruned");
+    }
+
+    #[test]
+    fn daemon_command_match_is_strict() {
+        use super::is_daemon_command;
+        assert!(is_daemon_command(
+            "node --enable-source-maps /Users/x/.local/share/ghax/ghax-daemon.mjs"
+        ));
+        assert!(is_daemon_command(
+            "/opt/homebrew/bin/node /repo/dist/ghax-daemon.mjs\n"
+        ));
+        // A shell whose command text mentions the daemon (how pkill -f went wrong).
+        assert!(!is_daemon_command(
+            "/bin/zsh -c pkill -f ghax-daemon.mjs; echo ghax-daemon.mjs"
+        ));
+        assert!(!is_daemon_command(
+            "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app"
+        ));
+        assert!(!is_daemon_command(""));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_non_daemon_pid_is_never_treated_as_one() {
+        // This test process is alive and is not node: detach must not signal it.
+        assert!(!super::pid_is_ghax_daemon(std::process::id() as i32));
+        assert!(!super::pid_is_ghax_daemon(0));
     }
 
     #[test]

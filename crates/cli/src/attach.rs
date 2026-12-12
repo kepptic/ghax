@@ -2104,11 +2104,19 @@ pub fn cmd_detach(cfg: &Config) -> Result<i32> {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    // SIGTERM if still running.
+    // SIGTERM if still running, and only if that pid is still our daemon: a
+    // reused pid could be any app of the user's.
     if state::is_process_alive(state.pid) {
-        #[cfg(unix)]
-        unsafe {
-            libc_kill(state.pid, 15); // SIGTERM = 15
+        if state::pid_is_ghax_daemon(state.pid) {
+            #[cfg(unix)]
+            unsafe {
+                libc_kill(state.pid, 15); // SIGTERM = 15
+            }
+        } else {
+            eprintln!(
+                "ghax: pid {} is no longer a ghax daemon (reused pid?); not signalling it",
+                state.pid
+            );
         }
     }
 
