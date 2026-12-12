@@ -248,6 +248,7 @@ mod local_only_tests {
         assert!(!borrow_allowed("bridge", &v(&["reload"])));
         for verb in [
             "goto",
+            "fetch",
             "click",
             "tab",
             "new-tab",

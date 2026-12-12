@@ -55,12 +55,14 @@ export function chunkMarkdown(md: string): Chunk[] {
   let fence = 0;
   for (const line of lines) {
     fence = fenceAfter(line, fence);
-    const h = fence ? null : /^(#{1,6})\s+(.*\S)\s*$/.exec(line);
+    // Linear match (no `\s+(.*\S)\s*$`, which backtracks quadratically on a
+    // long run of spaces a hostile page can send).
+    const h = fence ? null : /^(#{1,6})[ \t]+(\S.*)$/.exec(line);
     if (h) {
       flush();
       const level = h[1].length;
       trail.length = level - 1;
-      trail[level - 1] = h[2];
+      trail[level - 1] = h[2].trim();
       path = trail.filter(Boolean).join(' > ');
       continue;
     }
@@ -99,12 +101,16 @@ function splitBySize(body: string): string[] {
     if (acc) out.push(acc);
     // A single unit bigger than a chunk (a huge paragraph or code block) is
     // hard-cut; nothing else can keep it inside the budget.
-    acc = u;
-    while (byteLen(acc) > MAX_CHUNK_BYTES) {
-      const cut = truncateBytes(acc, MAX_CHUNK_BYTES);
+    // Walk an offset: each cut only looks at the next MAX_CHUNK_BYTES code
+    // units, so a multi-MB paragraph is linear, not quadratic.
+    let off = 0;
+    while (byteLen(u.slice(off, off + MAX_CHUNK_BYTES + 1)) > MAX_CHUNK_BYTES) {
+      const cut = truncateBytes(u.slice(off, off + MAX_CHUNK_BYTES), MAX_CHUNK_BYTES);
+      if (!cut.length) break;
       out.push(cut);
-      acc = acc.slice(cut.length);
+      off += cut.length;
     }
+    acc = u.slice(off);
   }
   if (acc.trim()) out.push(acc);
   return out;
@@ -112,9 +118,13 @@ function splitBySize(body: string): string[] {
 
 /** Longest prefix of `s` within `max` UTF-8 bytes, never splitting a code point. */
 export function truncateBytes(s: string, max: number): string {
-  if (byteLen(s) <= max) return s;
+  // Every code unit is at least one byte, so only the first `max` can fit:
+  // the search never measures more than that, whatever the input size.
+  if (s.length <= max && byteLen(s) <= max) return s;
+  s = s.slice(0, max);
   let lo = 0;
   let hi = s.length;
+  if (byteLen(s) <= max) lo = hi;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
     if (byteLen(s.slice(0, mid)) <= max) lo = mid;
@@ -182,20 +192,28 @@ export function answerQueries(md: string, queries: string[], top: number): {
   return { chunkCount: chunks.length, results };
 }
 
-/** Plain-text rendering for the CLI. */
+/** Page text on one line, so it can't start a line of its own. */
+const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
+
+/**
+ * Plain-text rendering for the CLI. Every line of page text is prefixed
+ * `| `, so a page can't print something that looks like ghax's own
+ * `## query:` / `### section:` / footer lines to the agent reading it.
+ */
 export function renderFetch(r: {
-  url: string; title: string; totalBytes: number; chunkCount: number; results: FetchQueryResult[];
+  url: string; title: string; totalBytes: number; capped?: boolean; chunkCount: number; results: FetchQueryResult[];
 }): string {
   const out: string[] = [];
   for (const q of r.results) {
-    out.push(`## query: ${q.query}`);
+    out.push(`## query: ${oneLine(q.query)}`);
     if (!q.chunks.length) out.push('(no matching section)');
     for (const c of q.chunks) {
-      out.push(`### ${c.path || '(top of page)'}  [${c.bytes} B, score ${c.score}]`);
-      out.push(c.text + (c.truncated ? '\n…' : ''));
+      out.push(`### section: ${oneLine(c.path) || '(top of page)'}  [${c.bytes} B, score ${c.score}]`);
+      for (const line of (c.text + (c.truncated ? '\n…' : '')).split('\n')) out.push(`| ${line}`);
     }
     out.push('');
   }
-  out.push(`-- ${r.title || r.url}: ${r.totalBytes} B in ${r.chunkCount} sections. More: --top N, or --full for the whole page as markdown.`);
+  const cap = r.capped ? ' (page cut at 2 MB before ranking)' : '';
+  out.push(`-- ${oneLine(r.title) || oneLine(r.url)}: ${r.totalBytes} B in ${r.chunkCount} sections${cap}. Lines starting "| " are page text. More: --top N, or --full for the whole page as markdown.`);
   return out.join('\n');
 }
