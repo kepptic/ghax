@@ -6,6 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+_No changes yet._
+
+## [0.21.2] - 2026-12-12
 ### Fixed
 
 - Bridge popup: the connection list no longer rebuilds on every 1 s status poll, which wiped any text you were selecting (the tab id, for one). It redraws only when a connection changes, and waits while a selection sits in the list. The tab id has a Copy button.
@@ -2026,7 +2029,8 @@ triples (macOS x64/ARM, Linux x64/ARM, Windows x64).
 - `--json` flag on every command for machine-readable output.
 - `bun build --compile` single-binary CLI + Node ESM daemon bundle.
 
-[Unreleased]: https://github.com/kepptic/ghax/compare/v0.21.1...HEAD
+[Unreleased]: https://github.com/kepptic/ghax/compare/v0.21.2...HEAD
+[0.21.2]: https://github.com/kepptic/ghax/compare/v0.21.1...v0.21.2
 [0.21.1]: https://github.com/kepptic/ghax/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/kepptic/ghax/compare/v0.20.3...v0.21.0
 [0.20.3]: https://github.com/kepptic/ghax/compare/v0.20.2...v0.20.3
