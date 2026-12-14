@@ -6,6 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+_No changes yet._
+
+## [0.22.0] - 2026-12-14
 ### Added
 
 - `ghax fetch <url> --query '<words>' [--query ...] [--top N] [--full]`: load a page in its own background tab (your logins apply), close it, and print only the heading sections that match each query, ranked with BM25 (top 3, at most 800 B each, with heading path, size and a total-size footer). The tab the daemon was driving stays the active one. Works on CDP and over the bridge. Meant to keep whole pages out of an agent's context: a 10.8 KB doc page came back as 2.7 KB holding both answers.
@@ -2036,7 +2039,8 @@ triples (macOS x64/ARM, Linux x64/ARM, Windows x64).
 - `--json` flag on every command for machine-readable output.
 - `bun build --compile` single-binary CLI + Node ESM daemon bundle.
 
-[Unreleased]: https://github.com/kepptic/ghax/compare/v0.21.3...HEAD
+[Unreleased]: https://github.com/kepptic/ghax/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/kepptic/ghax/compare/v0.21.3...v0.22.0
 [0.21.3]: https://github.com/kepptic/ghax/compare/v0.21.2...v0.21.3
 [0.21.2]: https://github.com/kepptic/ghax/compare/v0.21.1...v0.21.2
 [0.21.1]: https://github.com/kepptic/ghax/compare/v0.21.0...v0.21.1
