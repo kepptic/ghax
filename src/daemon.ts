@@ -86,6 +86,8 @@ import { recordableStep } from './record-filter';
 import { INPUT_RETRY_SAFE, INPUT_VERBS, bridgeInputIO, bridgeTargetPoint, clickAt, parseClickOpts, registerInput, type InputOn, type InputSend } from './input';
 import { captureBridgeScreenshot, registerScreenshot } from './screenshot';
 import { WINDOW_VERBS, registerWindow } from './window';
+import { answerQueries, renderFetch, truncateBytes } from './fetch-rank';
+import { pageMarkdownExpression } from './fetch-page';
 import { AuthExportError, exportAuth, LOCAL_STORAGE_EXPR, originOf, parseLocalStorage, type AuthSource } from './auth-export';
 import { CookieDeleteError, deleteCookie, fromCdpCookie, listCookies, type Cookie, type CookieBackend } from './cookies';
 import * as fs from 'fs';
@@ -227,7 +229,7 @@ const handlers = new Map<string, Handler>();
 // depends on Playwright, /json/list, or browser-level CDP fails with a useful
 // message instead of leaking a cryptic URL/parser error from those paths.
 const BRIDGE_SUPPORTED_COMMANDS = new Set([
-  'status', 'tabs', 'tab', 'find', 'newWindow', 'newTab', 'closeTab',
+  'status', 'tabs', 'tab', 'find', 'newWindow', 'newTab', 'closeTab', 'fetch',
   'goto', 'back', 'forward', 'reload', 'eval', 'text', 'html',
   'screenshot', 'snapshot', 'box', 'click', 'fill', 'press', 'type', 'upload',
   'console', 'network', 'wait', 'bridge.control', 'bridge.instances', 'bridge.use', 'bridge.reload',
@@ -1664,6 +1666,81 @@ register('newTab', async (ctx, args, opts) => {
   }
   return openBackgroundTab(ctx, 'newTab', url, windowId);
 });
+
+// ─── fetch ──────────────────────────────────────────────────────
+//
+// `fetch <url> --query <q>...`: load the URL in a background tab of its own
+// (the browser's logins apply), read it as markdown, close the tab, give the
+// previous tab back, and return only the sections that match each query.
+// The point is the agent's context: a 100 KB doc page becomes ~1-2 KB.
+register('fetch', async (ctx, args, opts) => {
+  const url = String(args[0] ?? '');
+  if (!/^https?:\/\//i.test(url)) {
+    throw new DaemonError("Usage: fetch <http(s) url> --query '<words>' [--query ...] [--top N] [--full]", 2);
+  }
+  const rawQueries = Array.isArray(opts.queries) ? opts.queries : opts.query !== undefined ? [opts.query] : [];
+  const queries = rawQueries.filter((q): q is string => typeof q === 'string' && q.trim() !== '');
+  const full = opts.full === true || opts.full === 'true';
+  if (!queries.length && !full) throw new DaemonError("fetch: pass --query '<words>' (repeatable) or --full", 2);
+  const top = opts.top !== undefined ? Number(opts.top) : 3;
+  if (!Number.isInteger(top) || top < 1 || top > 50) throw new DaemonError(`fetch: --top must be 1-50, got '${String(opts.top)}'`, 2);
+  const timeoutMs = opts.timeout !== undefined ? Number(opts.timeout) : 15_000;
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) throw new DaemonError(`fetch: --timeout must be a positive whole number of ms, got '${String(opts.timeout)}'`, 2);
+
+  // One fetch at a time per daemon: open, read and close all go through the
+  // shared active tab, so two interleaved fetches would read and close each
+  // other's tabs.
+  const run = fetchQueue.then(() => fetchOnce(ctx, url, queries, full, top, timeoutMs));
+  fetchQueue = run.catch(() => undefined);
+  return run;
+});
+
+let fetchQueue: Promise<unknown> = Promise.resolve();
+/** Page text past this is dropped before ranking (and flagged), so a hostile page can't stall the daemon. */
+const FETCH_MAX_PAGE_BYTES = 2 * 1024 * 1024;
+
+async function fetchOnce(
+  ctx: Ctx, url: string, queries: string[], full: boolean, top: number, timeoutMs: number,
+): Promise<Record<string, unknown>> {
+  const previous = ctx.activePageId;
+  let opened: { id?: unknown };
+  try {
+    opened = await handlers.get('newWindow')!(ctx, [url], {}) as { id?: unknown };
+  } catch (e) {
+    // The window may have opened even though the ack never came (seen once
+    // on the first verb after a bridge attach); we have no tab id to close.
+    throw new Error(`fetch: opening its tab failed (${e instanceof Error ? e.message : String(e)}). A window for ${url} may be left open: check 'ghax tabs'.`);
+  }
+  const tabId = typeof opened?.id === 'string' && opened.id ? opened.id : null;
+  if (!tabId) throw new Error(`fetch: the new tab came back without an id. A window for ${url} may be left open: check 'ghax tabs'.`);
+  let raw: { url?: unknown; title?: unknown; markdown?: unknown };
+  try {
+    // Another verb on this daemon could have switched tabs in between; never
+    // read whatever tab is active then (it may be the user's).
+    if (ctx.activePageId !== tabId) throw new Error('fetch: another command switched tabs while the page loaded; run fetch again');
+    raw = await handlers.get('eval')!(ctx, [pageMarkdownExpression(300, timeoutMs)], { timeout: String(timeoutMs + 5_000) }) as typeof raw;
+    if (ctx.activePageId !== tabId) throw new Error('fetch: another command switched tabs while the page was read; run fetch again');
+    if (!raw || typeof raw.markdown !== 'string') throw new Error('fetch: the page returned no text');
+  } finally {
+    // By id, never "the active tab": closeTab refuses a tab this daemon
+    // didn't open, so a mix-up can't close the user's.
+    await handlers.get('closeTab')!(ctx, [tabId], {}).catch((e: unknown) => console.error(`ghax fetch: closing its tab failed: ${String(e)}`));
+    // Give the caller its tab back; if it is gone, leave none selected
+    // (the next verb says so) rather than guessing another.
+    if (previous) await handlers.get('tab')!(ctx, [previous], {}).catch(() => undefined);
+  }
+  // Page-controlled values: coerce and cap before they reach output.
+  const pageUrl = String(raw.url ?? url).slice(0, 2048);
+  const title = String(raw.title ?? '').slice(0, 300);
+  let markdown = raw.markdown as string;
+  const totalBytes = Buffer.byteLength(markdown, 'utf8');
+  const capped = totalBytes > FETCH_MAX_PAGE_BYTES;
+  if (capped) markdown = truncateBytes(markdown, FETCH_MAX_PAGE_BYTES);
+  if (full) return { url: pageUrl, title, totalBytes, capped, markdown, rendered: markdown };
+  const { chunkCount, results } = answerQueries(markdown, queries, top);
+  const out = { url: pageUrl, title, totalBytes, capped, chunkCount, results };
+  return { ...out, rendered: renderFetch(out) };
+}
 
 // ─── close-tab ──────────────────────────────────────────────────
 //

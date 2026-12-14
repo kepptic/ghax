@@ -2654,6 +2654,38 @@ c('close-tab closes its own tab, leaves no active tab, refuses an unowned tab', 
   }
 });
 
+c('fetch --query returns the matching section, closes its tab, keeps the active tab', async () => {
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(`<!doctype html><html><head><title>ghax-fetch</title></head><body><nav>menu proxy</nav><main>
+      <h1>Guide</h1><p>${'filler words about nothing in particular. '.repeat(400)}</p>
+      <h2>Proxy settings</h2><p>Set HTTPS_PROXY before you start the agent.</p>
+      <pre>export HTTPS_PROXY=http://proxy:8080</pre>
+      <h2>Install</h2><p>Run the installer.</p></main></body></html>`);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const before = parseJson<Array<{ id: string; active: boolean }>>((await run(['tabs', '--json'])).stdout);
+    const activeBefore = before.find((t) => t.active)?.id;
+    const r = await run(['fetch', `http://127.0.0.1:${port}/`, '--query', 'https proxy', '--query', 'installer', '--top', '1', '--json']);
+    const out = parseJson<{ totalBytes: number; results: Array<{ query: string; chunks: Array<{ path: string; text: string }> }>; rendered: string }>(r.stdout);
+    assert(out.results.length === 2, `two queries, two results: ${r.stdout.slice(0, 300)}`);
+    assert(out.results[0].chunks[0]?.path === 'Guide > Proxy settings', `proxy section first: ${JSON.stringify(out.results[0].chunks[0])}`);
+    assert(out.results[0].chunks[0].text.includes('export HTTPS_PROXY'), 'the <pre> block stays with its section');
+    assert(out.results[1].chunks[0]?.path === 'Guide > Install', `install section: ${JSON.stringify(out.results[1].chunks[0])}`);
+    assert(Buffer.byteLength(out.rendered) < out.totalBytes / 4, `rendered ${Buffer.byteLength(out.rendered)} B should be far below the page's ${out.totalBytes} B`);
+    assert(!out.rendered.includes('menu'), 'nav chrome is left out');
+    const after = parseJson<Array<{ id: string; active: boolean; url: string }>>((await run(['tabs', '--json'])).stdout);
+    assert(!after.some((t) => t.url.includes(`127.0.0.1:${port}`)), 'fetch must close its own tab');
+    assert(after.find((t) => t.active)?.id === activeBefore, 'the previously active tab is active again');
+    const bad = await run(['fetch', `http://127.0.0.1:${port}/`], { allowFailure: true });
+    assert(bad.exitCode !== 0 && /--query/.test(bad.stderr + bad.stdout), `fetch without --query is a usage error: ${bad.stderr}`);
+  } finally {
+    server.close();
+  }
+});
+
 c('refs cleared on tab switch (CLAUDE.md invariant)', async () => {
   // Need at least two tabs to exercise the switch path. If the smoke
   // session is running on a single-tab browser, spawn a second window

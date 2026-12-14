@@ -11,6 +11,7 @@ mod canary;
 mod cookies;
 mod dispatch;
 mod expect;
+mod fetch;
 mod find_el;
 mod help;
 mod http;
