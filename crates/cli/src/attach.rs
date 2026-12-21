@@ -2292,6 +2292,17 @@ fn print_registered_daemons_hint() {
 /// replaced, and the new one reattaches to the same label.
 pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
     let label = crate::ephemeral::label_for_state(cfg);
+    // Refuse before detaching, or the browser is left with no daemon.
+    if label.is_some()
+        && ["data-dir", "load-extension", "extension"]
+            .iter()
+            .any(|f| parsed.flags.contains_key(*f))
+    {
+        eprintln!(
+            "this daemon drives an --ephemeral browser; restart it without --data-dir, --load-extension or --extension"
+        );
+        return Ok(EXIT_NOT_ATTACHED);
+    }
     detach_impl(cfg, false)?;
     match label {
         Some(l) if !parsed.flags.contains_key("ephemeral") => {

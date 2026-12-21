@@ -248,7 +248,11 @@ pub fn port_serves_dir(port: u16, dir: &Path) -> bool {
 pub fn discard(dir: &Path) {
     for _ in 0..10 {
         if let Some(pid) = crate::browser_owner::profile_lock_holder(dir) {
-            let _ = stop(pid, dir);
+            if let Err(e) = stop(pid, dir) {
+                // Keep the folder: deleting it under a live browser hides it.
+                eprintln!("ghax: {e}; kept {}", dir.display());
+                return;
+            }
             break;
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -342,8 +346,9 @@ pub fn sweep_and_list() -> Vec<Instance> {
                     .ok()
                     .and_then(|m| m.elapsed().ok())
                     .is_some_and(|age| age > Duration::from_secs(600));
+                // A late-starting browser holds the profile lock: stop it first.
                 if old {
-                    let _ = safe_remove(&dir);
+                    discard(&dir);
                 }
             }
         }
