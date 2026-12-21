@@ -10,6 +10,7 @@ mod browser_owner;
 mod canary;
 mod cookies;
 mod dispatch;
+mod ephemeral;
 mod expect;
 mod fetch;
 mod find_el;

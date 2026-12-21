@@ -99,6 +99,28 @@ browser another ghax daemon drives, or one whose profile isn't the
 `--data-dir` you passed, unless you add `--takeover`. Every attach prints
 the profile it ended up on (`userDataDir` in `--json`).
 
+### Throwaway browsers (`--ephemeral`, macOS)
+
+```bash
+ghax attach --ephemeral ACME01-review     # implies --launch
+ghax ephemeral list
+ghax detach                               # closes the browser, deletes the profile
+```
+
+Each label gets a fresh profile in `~/.ghax/ephemeral/<label>-<random>`
+(mode 0700). Tabs and windows of one label share cookies, so SSO works
+across them; two labels see nothing of each other. Attaching to a label
+that is already open reuses it. `ghax ephemeral close <label>` closes one
+from anywhere, and folders whose browser has exited are swept on the next
+`ephemeral` or `--ephemeral` call.
+
+It runs only on Microsoft Edge Beta (`/Applications/Microsoft Edge
+Beta.app`), checked for bundle id `com.microsoft.edgemac.Beta` and
+Microsoft's signing team before each launch. Edge Beta is a separate app
+from Edge, so links you open from other apps keep going to your default
+browser and never land in a throwaway window. Persistent `--data-dir`
+profiles are unchanged.
+
 Or launch manually:
 
 ```bash

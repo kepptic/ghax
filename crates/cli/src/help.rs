@@ -22,8 +22,16 @@ Connection:
                                   #   Daemons bind in that window either way.
          [--headless] [--load-extension <path>] [--data-dir <path>]
          [--capture-bodies[=<url-glob>]] [--verbose] [--name <label>]
-         [--takeover] [--json]
+         [--takeover] [--ephemeral [<label>]] [--json]
          # Without --port, scans :9222-9230. Multiple running → picker.
+         # --ephemeral (macOS, Microsoft Edge Beta): a throwaway browser on a
+         #   fresh profile in ~/.ghax/ephemeral/<label>-<random> (0700).
+         #   Tabs and windows of one label share cookies; labels share
+         #   nothing. Label: the flag's value, else --name, else GHAX_AGENT,
+         #   else 'scratch-<pid>'. An open label is reused. 'detach' closes
+         #   it and deletes the folder; 'restart' keeps it. Refuses a binary
+         #   that isn't Microsoft-signed Edge Beta. Not with --data-dir,
+         #   --load-extension or --extension.
          # --launch always starts a NEW browser; with no --port it picks the
          #   first free port from :9222 up, skips the bridge ports
          #   9223-9262 and never reuses a listener.
@@ -43,7 +51,9 @@ Connection:
          #   no --har or --source-maps);
          #   anything else needs 'ghax attach' here or GHAX_STATE_FILE.
   status [--json]
-  detach
+  detach                          # also closes this daemon's --ephemeral browser
+  ephemeral [list] [--json]       # open --ephemeral browsers (stale ones swept)
+  ephemeral close <label>         # close it, stop its daemon, delete its folder
   restart
 
 Bridge (after attach --extension):

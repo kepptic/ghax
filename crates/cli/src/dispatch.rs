@@ -151,7 +151,7 @@ fn wants_json(rest: &[String]) -> bool {
 /// calls `require_daemon` or reads daemon state.
 fn is_local_only(verb: &str, rest: &[String]) -> bool {
     match verb {
-        "diff-state" => true,
+        "diff-state" | "ephemeral" => true,
         "version" => !args::parse(rest).flags.contains_key("full"),
         _ => false,
     }
@@ -287,6 +287,7 @@ fn dispatch_inner(cfg: &Config, verb: &str, rest: &[String]) -> Result<i32> {
     match verb {
         "attach" => return attach::cmd_attach(&args::parse(rest), cfg),
         "detach" => return attach::cmd_detach(cfg),
+        "ephemeral" => return crate::ephemeral::cmd_ephemeral(rest),
         "restart" => return attach::cmd_restart(&args::parse(rest), cfg),
         "bridge" => return crate::bridge::cmd_bridge(cfg, rest),
         "status" => return small::cmd_status(cfg, rest),
