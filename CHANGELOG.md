@@ -6,7 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-_No changes yet._
+### Added
+
+- CLI: `ghax attach --ephemeral [<label>]` launches a throwaway Microsoft Edge Beta on a fresh profile in `~/.ghax/ephemeral/<label>-<random>` (0700). Tabs of one label share cookies; labels are isolated; an open label is reused. `ghax detach` closes it and deletes the folder. `ghax ephemeral list` and `ghax ephemeral close <label>` manage them, and folders whose browser exited are swept. macOS only; refuses a binary that isn't Microsoft-signed Edge Beta, so throwaway windows never take link handling from the default browser. Live checks: `test/ephemeral-smoke.sh`.
 
 ## [0.22.0] - 2026-12-14
 ### Added

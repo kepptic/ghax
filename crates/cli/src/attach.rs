@@ -1355,10 +1355,30 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
         .and_then(|v| v.as_str())
         .and_then(BrowserKind::from_str);
 
-    let launch = matches!(
+    let mut launch = matches!(
         parsed.flags.get("launch"),
         Some(serde_json::Value::Bool(true))
     );
+
+    // `--ephemeral [label]`: a throwaway Edge Beta profile, deleted on detach.
+    // Implies --launch. The label is `--ephemeral <label>`, else `--name`,
+    // else GHAX_AGENT, else `scratch`.
+    let ephemeral_label: Option<String> = match parsed.flags.get("ephemeral") {
+        None => None,
+        Some(v) => {
+            if parsed.flags.contains_key("data-dir")
+                || parsed.flags.contains_key("load-extension")
+                || parsed.flags.contains_key("extension")
+            {
+                eprintln!(
+                    "--ephemeral can't be combined with --data-dir, --load-extension or --extension"
+                );
+                return Ok(EXIT_NOT_ATTACHED);
+            }
+            launch = true;
+            Some(crate::ephemeral::resolve_label(v.as_str().or(agent_name))?)
+        }
+    };
     let headless = matches!(
         parsed.flags.get("headless"),
         Some(serde_json::Value::Bool(true))
@@ -1433,8 +1453,35 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
         .and_then(|v| v.as_str())
         .map(PathBuf::from);
 
-    if launch {
-        // fall through to the launch path
+    // An open ephemeral browser with this label is reused, not relaunched.
+    let mut ephemeral_dir: Option<PathBuf> = None;
+    if let Some(label) = ephemeral_label.as_deref() {
+        crate::ephemeral::verify_binary()?;
+        if let Some(inst) = crate::ephemeral::find_live(label) {
+            match probe_cdp(inst.record.cdp_port) {
+                Some(ep) => {
+                    println!(
+                        "reusing ephemeral '{label}' on :{} ({})",
+                        inst.record.cdp_port,
+                        inst.dir.display()
+                    );
+                    endpoint = Some(ep);
+                    launch = false;
+                    ephemeral_dir = Some(inst.dir.clone());
+                }
+                None => {
+                    eprintln!(
+                        "ephemeral '{label}' is open (pid {}) but CDP :{} does not answer.\n  Close it with 'ghax ephemeral close {label}' and retry.",
+                        inst.record.browser_pid, inst.record.cdp_port
+                    );
+                    return Ok(EXIT_NOT_ATTACHED);
+                }
+            }
+        }
+    }
+
+    if launch || endpoint.is_some() {
+        // fall through to the launch path (or the reused ephemeral endpoint)
     } else if let Some(port) = explicit_port {
         if let Some(hit) = probe_cdp(port) {
             let hit_kind = infer_kind_from_ua(&hit.version.user_agent);
@@ -1511,7 +1558,17 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
             return Ok(EXIT_NOT_ATTACHED);
         }
 
-        let target = if let Some(ref kind) = browser_opt {
+        let beta: Option<BrowserBinary> = match ephemeral_label {
+            Some(_) => Some(BrowserBinary {
+                kind: BrowserKind::Edge,
+                path: crate::ephemeral::verify_binary()?,
+                label: "Microsoft Edge Beta",
+            }),
+            None => None,
+        };
+        let target = if let Some(ref b) = beta {
+            Some(b)
+        } else if let Some(ref kind) = browser_opt {
             browsers.iter().find(|b| &b.kind == kind)
         } else {
             browsers
@@ -1570,7 +1627,10 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
         }
 
         let load_ext = parsed.flags.get("load-extension").and_then(|v| v.as_str());
-        let data_dir_opt = data_dir_opt.clone();
+        let data_dir_opt = match ephemeral_label.as_deref() {
+            Some(label) => Some(crate::ephemeral::create_dir(label)?),
+            None => data_dir_opt.clone(),
+        };
 
         let ext_note = load_ext
             .map(|e| format!(" with unpacked extension from {e}"))
@@ -1586,7 +1646,36 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
             target.label, headless_note
         );
 
-        let launched = launch_browser(target, launch_port, data_dir_opt, headless, load_ext)?;
+        let launched = match launch_browser(
+            target,
+            launch_port,
+            data_dir_opt.clone(),
+            headless,
+            load_ext,
+        ) {
+            Ok(l) => l,
+            Err(e) => {
+                if ephemeral_label.is_some()
+                    && let Some(dir) = data_dir_opt.as_ref()
+                {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                return Err(e);
+            }
+        };
+        if let Some(label) = ephemeral_label.as_deref() {
+            crate::ephemeral::write_record(
+                &launched.data_dir,
+                &crate::ephemeral::Record {
+                    label: label.to_string(),
+                    browser_pid: launched.pid as i32,
+                    cdp_port: launched.endpoint.port,
+                    state_file: cfg.state_file.clone(),
+                    created: crate::ephemeral::now_secs(),
+                },
+            )?;
+            ephemeral_dir = Some(launched.data_dir.clone());
+        }
         profile = Some(Some(launched.data_dir.clone()));
         endpoint = Some(launched.endpoint);
         kind = target.kind.clone();
@@ -1632,14 +1721,31 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
     }
 
     let ep = endpoint.unwrap(); // always Some at this point
-    let state = spawn_daemon(
+    let state = match spawn_daemon(
         cfg,
         &ep,
         &kind,
         capture_bodies_ref,
         downloads_dir_ref,
         agent_name,
-    )?;
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            // A throwaway browser nobody drives is closed, not left behind.
+            if let Some(label) = ephemeral_label.as_deref()
+                && let Some(inst) = crate::ephemeral::find_live(label)
+                && Some(&inst.dir) == ephemeral_dir.as_ref()
+                && crate::browser_owner::other_owner(cfg, ep.port).is_none()
+            {
+                let _ = crate::ephemeral::close(&inst);
+            }
+            return Err(e);
+        }
+    };
+    // This daemon now drives the instance: its detach closes it.
+    if let Some(dir) = ephemeral_dir.as_ref() {
+        crate::ephemeral::adopt(dir, &cfg.state_file);
+    }
     // POSIX convention — stay quiet on fresh success. `--verbose` restores
     // the pid/port/browser one-liner for humans; the `already attached`
     // branch above still prints because that's informational, not success.
@@ -1657,6 +1763,7 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
                 "browser": state.browser_kind,
                 "cdpPort": ep.port,
                 "userDataDir": profile_s,
+                "ephemeral": ephemeral_label,
             })
         );
     } else {
@@ -2081,6 +2188,7 @@ pub fn cmd_detach(cfg: &Config) -> Result<i32> {
 
     if !state::is_process_alive(state.pid) {
         clear_state(cfg);
+        report_ephemeral_closed(crate::ephemeral::close_for_state(cfg));
         println!("stale state file cleared");
         return Ok(EXIT_OK);
     }
@@ -2121,8 +2229,15 @@ pub fn cmd_detach(cfg: &Config) -> Result<i32> {
     }
 
     clear_state(cfg);
+    report_ephemeral_closed(crate::ephemeral::close_for_state(cfg));
     println!("detached");
     Ok(EXIT_OK)
+}
+
+fn report_ephemeral_closed(labels: Vec<String>) {
+    for l in labels {
+        println!("closed ephemeral '{l}' and deleted its profile");
+    }
 }
 
 /// `detach` never stops a daemon it wasn't pointed at, but saying "not
