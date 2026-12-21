@@ -11,6 +11,9 @@
 //! Edge or Chrome. The binary is checked (bundle id + signing team) before each
 //! launch.
 
+// The Edge Beta checks only run on macOS; elsewhere --ephemeral refuses.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -549,6 +552,7 @@ mod tests {
         assert!(check_bundle_id("").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn root_must_not_be_a_symlink() {
         let base = std::env::temp_dir().join(format!("ghax-eph-test-{}", rand_suffix()));
