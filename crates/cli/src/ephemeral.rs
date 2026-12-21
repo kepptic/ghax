@@ -57,12 +57,13 @@ pub fn valid_label(label: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
 }
 
-/// `--name`, else `GHAX_AGENT`, else `scratch`.
+/// `--name`, else `GHAX_AGENT`, else `scratch-<pid>`. The fallback is unique
+/// per call so an unlabelled session never inherits another one's sign-ins.
 pub fn resolve_label(name: Option<&str>) -> Result<String> {
     let label = name
         .map(str::to_string)
         .or_else(|| std::env::var("GHAX_AGENT").ok().filter(|s| !s.is_empty()))
-        .unwrap_or_else(|| "scratch".to_string());
+        .unwrap_or_else(|| format!("scratch-{}", std::process::id()));
     if !valid_label(&label) {
         return Err(anyhow!(
             "--ephemeral label '{label}' must be 1-64 chars of A-Z a-z 0-9 . _ - (no leading dot)"
@@ -116,8 +117,13 @@ pub fn verify_binary() -> Result<PathBuf> {
             "refusing --ephemeral: {EDGE_BETA_APP} is signed by team '{team}', expected {EXPECTED_TEAM}"
         ));
     }
+    // Apple-anchored Developer ID chain with Microsoft's team in the leaf:
+    // a self-signed cert that merely claims the team id fails here.
+    let req = format!(
+        "=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"{EXPECTED_TEAM}\" and identifier \"{EXPECTED_BUNDLE_ID}\""
+    );
     let ok = std::process::Command::new("/usr/bin/codesign")
-        .args(["--verify", "--strict", EDGE_BETA_APP])
+        .args(["--verify", "--strict", "-R", &req, EDGE_BETA_APP])
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
@@ -152,6 +158,7 @@ fn check_bundle_id(id: &str) -> Result<()> {
 pub fn create_dir(label: &str) -> Result<PathBuf> {
     let root = root()?;
     std::fs::create_dir_all(&root)?;
+    check_root(&root)?;
     set_mode_700(&root)?;
     let dir = root.join(format!("{label}-{}", rand_suffix()));
     std::fs::create_dir(&dir).map_err(|e| anyhow!("cannot create {}: {e}", dir.display()))?;
@@ -189,30 +196,104 @@ fn read_record(dir: &Path) -> Option<Record> {
     serde_json::from_slice(&std::fs::read(dir.join(RECORD)).ok()?).ok()
 }
 
-/// True when `pid` is alive and its command line names exactly this profile.
-fn pid_runs_profile(pid: i32, dir: &Path) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Proc {
+    Runs,
+    Gone,
+    /// `ps` could not answer: never treated as gone (no deletion on doubt).
+    Unknown,
+}
+
+/// Does `pid` run a browser on exactly this profile?
+fn pid_runs_profile(pid: i32, dir: &Path) -> Proc {
     if pid <= 0 || !state::is_process_alive(pid) {
-        return false;
+        return Proc::Gone;
     }
-    let Ok(out) = std::process::Command::new("ps")
+    let Ok(out) = std::process::Command::new("/bin/ps")
         .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
         .output()
     else {
-        return false;
+        return Proc::Unknown;
     };
+    if !out.status.success() {
+        // ps exits 1 when the pid vanished between the two checks.
+        return if state::is_process_alive(pid) {
+            Proc::Unknown
+        } else {
+            Proc::Gone
+        };
+    }
     let cmd = String::from_utf8_lossy(&out.stdout);
     match crate::browser_owner::parse_user_data_dir(&cmd) {
-        Some(have) => {
-            crate::browser_owner::normalize(&have) == crate::browser_owner::normalize(dir)
+        Some(have)
+            if crate::browser_owner::normalize(&have) == crate::browser_owner::normalize(dir) =>
+        {
+            Proc::Runs
         }
-        None => false,
+        // A live pid on another profile (reused pid): ours is gone.
+        _ => Proc::Gone,
     }
+}
+
+/// Strict: true only when the listener on `port` provably runs this profile.
+pub fn port_serves_dir(port: u16, dir: &Path) -> bool {
+    matches!(
+        crate::browser_owner::user_data_dir_for_port(port),
+        Some(Some(have)) if crate::browser_owner::normalize(&have) == crate::browser_owner::normalize(dir)
+    )
+}
+
+/// Undo a launch that failed part-way: stop any browser on this profile
+/// (pid from its SingletonLock, re-verified), then delete the folder.
+pub fn discard(dir: &Path) {
+    for _ in 0..10 {
+        if let Some(pid) = crate::browser_owner::profile_lock_holder(dir) {
+            let _ = stop(pid, dir);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    if let Err(e) = remove_with_retry(dir) {
+        eprintln!("ghax: could not remove {}: {e}", dir.display());
+    }
+}
+
+/// Label of the instance this state file drives, if any.
+pub fn label_for_state(cfg: &Config) -> Option<String> {
+    let want = crate::browser_owner::normalize(&cfg.state_file);
+    sweep_and_list()
+        .into_iter()
+        .find(|i| crate::browser_owner::normalize(&i.record.state_file) == want)
+        .map(|i| i.record.label)
+}
+
+/// The root must be a real directory owned by us, not a symlink elsewhere.
+fn check_root(root: &Path) -> Result<()> {
+    let meta = std::fs::symlink_metadata(root)?;
+    if !meta.is_dir() {
+        return Err(anyhow!(
+            "{} is not a plain directory (symlink?); refusing to use it",
+            root.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let uid = std::fs::metadata(state::home_dir().unwrap_or_default())
+            .map(|m| m.uid())
+            .unwrap_or(u32::MAX);
+        if meta.uid() != uid {
+            return Err(anyhow!("{} is not owned by you; refusing", root.display()));
+        }
+    }
+    Ok(())
 }
 
 /// A folder is only ever deleted if it is a real directory directly under the
 /// ephemeral root (never a symlink, never anything else).
 fn safe_remove(dir: &Path) -> Result<()> {
     let root = root()?;
+    check_root(&root)?;
     let meta = std::fs::symlink_metadata(dir)?;
     if !meta.is_dir() || dir.parent() != Some(root.as_path()) {
         return Err(anyhow!(
@@ -229,6 +310,12 @@ fn safe_remove(dir: &Path) -> Result<()> {
 /// record is a launch in progress unless it is over 10 minutes old.
 pub fn sweep_and_list() -> Vec<Instance> {
     let Ok(root) = root() else { return vec![] };
+    if let Err(e) = check_root(&root) {
+        if root.exists() || std::fs::symlink_metadata(&root).is_ok() {
+            eprintln!("ghax: {e}");
+        }
+        return vec![];
+    }
     let Ok(rd) = std::fs::read_dir(&root) else {
         return vec![];
     };
@@ -242,12 +329,13 @@ pub fn sweep_and_list() -> Vec<Instance> {
             continue;
         }
         match read_record(&dir) {
-            Some(rec) if pid_runs_profile(rec.browser_pid, &dir) => {
-                live.push(Instance { dir, record: rec })
-            }
-            Some(_) => {
-                let _ = safe_remove(&dir);
-            }
+            Some(rec) => match pid_runs_profile(rec.browser_pid, &dir) {
+                Proc::Runs => live.push(Instance { dir, record: rec }),
+                Proc::Gone => {
+                    let _ = safe_remove(&dir);
+                }
+                Proc::Unknown => {}
+            },
             None => {
                 let old = meta
                     .modified()
@@ -272,33 +360,50 @@ pub fn find_live(label: &str) -> Option<Instance> {
 
 /// Stop the browser (only if its pid still runs this profile) and delete the folder.
 pub fn close(inst: &Instance) -> Result<()> {
-    let pid = inst.record.browser_pid;
-    if pid_runs_profile(pid, &inst.dir) {
+    stop(inst.record.browser_pid, &inst.dir)?;
+    remove_with_retry(&inst.dir)
+}
+
+/// SIGTERM, then SIGKILL, re-verifying before each signal that the pid still
+/// runs this profile. Errors (and deletes nothing) if that can't be told.
+fn stop(pid: i32, dir: &Path) -> Result<()> {
+    let check = |pid| match pid_runs_profile(pid, dir) {
+        Proc::Unknown => Err(anyhow!(
+            "cannot tell whether pid {pid} still runs {}; left it alone",
+            dir.display()
+        )),
+        p => Ok(p == Proc::Runs),
+    };
+    if check(pid)? {
         signal(pid, 15);
         for _ in 0..50 {
-            if !pid_runs_profile(pid, &inst.dir) {
-                break;
+            if !check(pid)? {
+                return Ok(());
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        if pid_runs_profile(pid, &inst.dir) {
+        if check(pid)? {
             signal(pid, 9);
             std::thread::sleep(Duration::from_millis(300));
         }
     }
+    Ok(())
+}
+
+fn remove_with_retry(dir: &Path) -> Result<()> {
     // Helper processes may hold files a moment longer; retry briefly.
     let mut last = None;
     for _ in 0..20 {
-        match safe_remove(&inst.dir) {
+        if std::fs::symlink_metadata(dir).is_err() {
+            return Ok(());
+        }
+        match safe_remove(dir) {
             Ok(()) => return Ok(()),
             Err(e) => last = Some(e),
         }
-        if !inst.dir.exists() {
-            return Ok(());
-        }
         std::thread::sleep(Duration::from_millis(250));
     }
-    Err(last.unwrap_or_else(|| anyhow!("could not remove {}", inst.dir.display())))
+    Err(last.unwrap_or_else(|| anyhow!("could not remove {}", dir.display())))
 }
 
 /// Close every instance driven by this state file (called by `ghax detach`).
@@ -437,6 +542,28 @@ mod tests {
         assert!(check_bundle_id("com.microsoft.edgemac").is_err());
         assert!(check_bundle_id("com.google.Chrome").is_err());
         assert!(check_bundle_id("").is_err());
+    }
+
+    #[test]
+    fn root_must_not_be_a_symlink() {
+        let base = std::env::temp_dir().join(format!("ghax-eph-test-{}", rand_suffix()));
+        let real = base.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(check_root(&link).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn unlabelled_default_is_unique_per_process() {
+        // SAFETY-free: only reads env; GHAX_AGENT may be set by the harness.
+        if std::env::var("GHAX_AGENT").is_err() {
+            let l = resolve_label(None).unwrap();
+            assert!(l.starts_with("scratch-") && l != "scratch");
+        }
+        assert_eq!(resolve_label(Some("ACME01")).unwrap(), "ACME01");
+        assert!(resolve_label(Some("../x")).is_err());
     }
 
     #[test]

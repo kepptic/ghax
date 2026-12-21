@@ -48,6 +48,9 @@ case "$seen_a2" in *only-a*) ok "second window of label a shares its cookie" ;; 
 again="$(GHAX_STATE_FILE="$TMP/c.json" "$GHAX" attach --ephemeral ACME01-smoke-a --headless 2>&1 || true)"
 case "$again" in *refusing*|*reusing*) ok "open label is reused, not relaunched" ;; *) bad "reuse: $again" ;; esac
 [ "$(dir_of ACME01-smoke-a)" = "$DA" ] && ok "still one folder for label a" || bad "label a folder changed"
+GHAX_STATE_FILE="$A" "$GHAX" restart >/dev/null 2>&1 || true
+kept="$(GHAX_STATE_FILE="$A" "$GHAX" eval 'document.cookie' 2>/dev/null || true)"
+[ -d "$DA" ] && case "$kept" in *only-a*) true ;; *) false ;; esac && ok "restart keeps the browser and its cookie" || bad "restart lost label a (cookie: '$kept')"
 GHAX_STATE_FILE="$A" "$GHAX" detach >/dev/null
 [ ! -e "$DA" ] && ok "detach deleted label a's folder" || bad "folder left: $DA"
 "$GHAX" ephemeral close ACME01-smoke-b >/dev/null

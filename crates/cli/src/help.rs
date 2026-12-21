@@ -28,9 +28,10 @@ Connection:
          #   fresh profile in ~/.ghax/ephemeral/<label>-<random> (0700).
          #   Tabs and windows of one label share cookies; labels share
          #   nothing. Label: the flag's value, else --name, else GHAX_AGENT,
-         #   else 'scratch'. An open label is reused. 'detach' closes it and
-         #   deletes the folder. Refuses a binary that isn't Microsoft-signed
-         #   Edge Beta. Not with --data-dir/--load-extension/--extension.
+         #   else 'scratch-<pid>'. An open label is reused. 'detach' closes
+         #   it and deletes the folder; 'restart' keeps it. Refuses a binary
+         #   that isn't Microsoft-signed Edge Beta. Not with --data-dir,
+         #   --load-extension or --extension.
          # --launch always starts a NEW browser; with no --port it picks the
          #   first free port from :9222 up, skips the bridge ports
          #   9223-9262 and never reuses a listener.

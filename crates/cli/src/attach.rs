@@ -1458,7 +1458,8 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
     if let Some(label) = ephemeral_label.as_deref() {
         crate::ephemeral::verify_binary()?;
         if let Some(inst) = crate::ephemeral::find_live(label) {
-            match probe_cdp(inst.record.cdp_port) {
+            let served = crate::ephemeral::port_serves_dir(inst.record.cdp_port, &inst.dir);
+            match probe_cdp(inst.record.cdp_port).filter(|_| served) {
                 Some(ep) => {
                     println!(
                         "reusing ephemeral '{label}' on :{} ({})",
@@ -1655,17 +1656,28 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
         ) {
             Ok(l) => l,
             Err(e) => {
+                // The browser may be running even though the launch failed
+                // (lost port race, CDP timeout): stop it, then drop the folder.
                 if ephemeral_label.is_some()
                     && let Some(dir) = data_dir_opt.as_ref()
                 {
-                    let _ = std::fs::remove_dir_all(dir);
+                    crate::ephemeral::discard(dir);
                 }
                 return Err(e);
             }
         };
         if let Some(label) = ephemeral_label.as_deref() {
-            crate::ephemeral::write_record(
-                &launched.data_dir,
+            let dir = launched.data_dir.clone();
+            // Fail closed: the port must be served by THIS profile, provably.
+            if !crate::ephemeral::port_serves_dir(launched.endpoint.port, &dir) {
+                crate::ephemeral::discard(&dir);
+                return Err(anyhow::anyhow!(
+                    "could not confirm :{} is the new ephemeral browser; closed it. Retry.",
+                    launched.endpoint.port
+                ));
+            }
+            if let Err(e) = crate::ephemeral::write_record(
+                &dir,
                 &crate::ephemeral::Record {
                     label: label.to_string(),
                     browser_pid: launched.pid as i32,
@@ -1673,8 +1685,11 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
                     state_file: cfg.state_file.clone(),
                     created: crate::ephemeral::now_secs(),
                 },
-            )?;
-            ephemeral_dir = Some(launched.data_dir.clone());
+            ) {
+                crate::ephemeral::discard(&dir);
+                return Err(e);
+            }
+            ephemeral_dir = Some(dir);
         }
         profile = Some(Some(launched.data_dir.clone()));
         endpoint = Some(launched.endpoint);
@@ -2177,6 +2192,15 @@ fn resolve_extension_dir() -> Option<PathBuf> {
 
 /// `ghax detach` — mirror of `cmdDetach` in cli.ts.
 pub fn cmd_detach(cfg: &Config) -> Result<i32> {
+    detach_impl(cfg, true)
+}
+
+fn detach_impl(cfg: &Config, close_ephemeral: bool) -> Result<i32> {
+    let close_eph = |cfg: &Config| {
+        if close_ephemeral {
+            report_ephemeral_closed(crate::ephemeral::close_for_state(cfg));
+        }
+    };
     let state = match state::read_state(cfg) {
         None => {
             println!("not attached");
@@ -2188,7 +2212,7 @@ pub fn cmd_detach(cfg: &Config) -> Result<i32> {
 
     if !state::is_process_alive(state.pid) {
         clear_state(cfg);
-        report_ephemeral_closed(crate::ephemeral::close_for_state(cfg));
+        close_eph(cfg);
         println!("stale state file cleared");
         return Ok(EXIT_OK);
     }
@@ -2229,7 +2253,7 @@ pub fn cmd_detach(cfg: &Config) -> Result<i32> {
     }
 
     clear_state(cfg);
-    report_ephemeral_closed(crate::ephemeral::close_for_state(cfg));
+    close_eph(cfg);
     println!("detached");
     Ok(EXIT_OK)
 }
@@ -2264,9 +2288,21 @@ fn print_registered_daemons_hint() {
 }
 
 /// `ghax restart` — mirror of `cmdRestart` in cli.ts.
+/// Restart keeps an ephemeral browser (and its sign-ins): only the daemon is
+/// replaced, and the new one reattaches to the same label.
 pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
-    cmd_detach(cfg)?;
-    cmd_attach(parsed, cfg)
+    let label = crate::ephemeral::label_for_state(cfg);
+    detach_impl(cfg, false)?;
+    match label {
+        Some(l) if !parsed.flags.contains_key("ephemeral") => {
+            let mut p = parsed.clone();
+            p.flags
+                .insert("ephemeral".to_string(), serde_json::Value::String(l));
+            p.flags.remove("launch");
+            cmd_attach(&p, cfg)
+        }
+        _ => cmd_attach(parsed, cfg),
+    }
 }
 
 // Reuse the kill shim from state.rs (already compiled in the same crate).
