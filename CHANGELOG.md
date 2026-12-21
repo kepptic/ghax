@@ -6,6 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+_No changes yet._
+
+## [0.23.0] - 2026-12-21
 ### Added
 
 - CLI: `ghax attach --ephemeral [<label>]` launches a throwaway Microsoft Edge Beta on a fresh profile in `~/.ghax/ephemeral/<label>-<random>` (0700). Tabs of one label share cookies; labels are isolated; an open label is reused. `ghax detach` closes it and deletes the folder. `ghax ephemeral list` and `ghax ephemeral close <label>` manage them, and folders whose browser exited are swept. macOS only; refuses a binary that isn't Microsoft-signed Edge Beta, so throwaway windows never take link handling from the default browser. Live checks: `test/ephemeral-smoke.sh`.
@@ -2041,7 +2044,8 @@ triples (macOS x64/ARM, Linux x64/ARM, Windows x64).
 - `--json` flag on every command for machine-readable output.
 - `bun build --compile` single-binary CLI + Node ESM daemon bundle.
 
-[Unreleased]: https://github.com/kepptic/ghax/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/kepptic/ghax/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/kepptic/ghax/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/kepptic/ghax/compare/v0.21.3...v0.22.0
 [0.21.3]: https://github.com/kepptic/ghax/compare/v0.21.2...v0.21.3
 [0.21.2]: https://github.com/kepptic/ghax/compare/v0.21.1...v0.21.2
