@@ -1,6 +1,6 @@
 ---
 name: ghax
-description: Drive Chrome or Edge via CDP — tabs, accessibility-tree snapshots with @ref clicks, MV3 extension internals (service workers, sidepanels, chrome.storage, hot-reload), real user gestures. Read this BEFORE any Edge/Chrome CDP or relaunch attempt — since Edge 150/Chrome 136 the real profile can't expose CDP directly, so ghax drives the user's REAL session through its own bridge extension (`ghax attach --extension`, full verb parity) and drives fresh user-approved scratch instances via `--launch`. Use when the user mentions ghax, asks to QA a site, verify a deploy, test an extension they wrote, or interact with a browser dashboard. Triggers — "attach to my browser", "test the extension", "hot-reload", "click in edge", "snapshot the dashboard", "run this in the service worker", "read chrome.storage", and after `pnpm build` finishes on any extension target. Do NOT use for headless one-off testing — use playwright-cli for that.
+description: Drive Chrome or Edge via CDP — tabs, accessibility-tree snapshots with @ref clicks, MV3 extension internals (service workers, sidepanels, chrome.storage, hot-reload), real user gestures. Read this BEFORE any Edge/Chrome CDP or relaunch attempt — since Edge 150/Chrome 136 the real profile can't expose CDP directly, so ghax drives the user's REAL session through its own bridge extension (`ghax attach --extension`, full verb parity) and drives fresh user-approved scratch instances via `--launch` or throwaway, self-deleting ones via `--ephemeral`. Use when the user mentions ghax, asks to QA a site, verify a deploy, test an extension they wrote, or interact with a browser dashboard. Triggers — "attach to my browser", "test the extension", "hot-reload", "click in edge", "snapshot the dashboard", "run this in the service worker", "read chrome.storage", and after `pnpm build` finishes on any extension target. Do NOT use for headless one-off testing — use playwright-cli for that.
 ---
 
 # Skill: ghax
@@ -16,7 +16,8 @@ cannot expose CDP directly** — see "Browser control model" below before
 doing anything. Short version: ghax drives the user's real session
 through its own **bridge extension** (`ghax attach --extension`, full
 command parity as of v0.5), and drives fresh user-approved scratch
-instances via `ghax attach --launch`.
+instances via `ghax attach --launch`, or a throwaway browser that deletes
+itself on detach via `ghax attach --ephemeral <label>` (macOS).
 
 ## When to reach for ghax
 
@@ -50,12 +51,12 @@ instances via `ghax attach --launch`.
 
 ### 1. `ghax` on PATH
 
-Verify with `which ghax`. On this machine it's symlinked as
-`~/.local/bin/ghax → <repo>/dist/ghax`. If missing:
+Verify with `which ghax`. On this machine it's a copy
+installed at `~/.local/bin/ghax`. If missing:
 
 ```bash
-cd /Users/gr/Documents/DevOps/kepptic/products/open-source/ghax
-npm run build && npm run install-link
+cd /Users/gr/Documents/DevOps/kepptic/products/open-source/kepptic/ghax
+npm run build:all && npm run install-link
 ```
 
 ### 2. Browser listening on CDP
@@ -90,6 +91,7 @@ this.
 | `ghax attach` prints "No running browser found on CDP port" / nothing on `:9222` / no `DevToolsActivePort` file | Expected on the real profile since Edge 150. Do **not** relaunch the real Edge with `--remote-debugging-port` — it's silently ignored. Use Lane 1 (bridge) for the real session, or Lane 2 (`--launch`) for a scratch instance. |
 | Tempted to **copy the real profile** into a non-default `--user-data-dir` to get CDP + logins | **Don't.** The copy gets extensions/settings but **zero logins** — cookies/passwords are encrypted per data-dir and won't decrypt in a copy (verified 2026-07-12). Use the bridge. |
 | Clean-room / CI / extension dev / you explicitly don't want the real session | **Lane 2** — `ghax attach --launch` (scratch profile). |
+| Sign in somewhere **without touching any saved profile**, or keep two accounts/tenants apart (InPrivate-like, but SSO works across its tabs) | **Lane 3** — `ghax attach --ephemeral <label>`. One label per account or purpose; `ghax detach` deletes the profile. |
 | Bridge verb errors "not supported over the extension bridge yet" | That verb needs browser-context (viewport/responsive, qa, perf, gestures, the `ext` family). Switch to Lane 2 (`--launch`) for it. |
 | Bridge connected but `goto`/commands return "Cannot attach to this target" | The controlled tab landed on a privileged page (`chrome://`, `edge://`, cert-error/`chrome-error://` interstitial) — `chrome.debugger` can't attach there. `goto` self-recovers via `chrome.tabs.update`; if stuck, `ghax bridge control --active` after navigating the tab to a normal page. |
 | Bridge error `BRIDGE_TAB_EXTENSION_FRAME` / "Cannot access a chrome-extension:// URL of different extension" | Another extension (e.g. Hudu Assist on Autotask) put its own frame in the page. The bridge already removed those frames and retried before you saw this, so it is still failing: the extension re-injects, the frame is unreachable, stripping is off (`ghaxStripExtensionFrames: false` in the bridge's `chrome.storage.local`), or the loaded bridge extension predates the fix (reload it). Next: disable that extension for the site, or use Lane 2 (`ghax attach --launch`). Switching tabs does not help. |
@@ -100,7 +102,7 @@ this.
 | `BRIDGE_NOT_CONNECTED` mid-session, or `attach` reports `browser chrome` when you asked for Edge | The Edge bridge dropped (usually Edge's last window closed; the process keeps running with `--no-startup-window`) and another browser grabbed port 9223. Stop at once: run nothing against the Chrome tab. `ghax detach`, run the Pre-flight below, re-attach with `--browser edge`, check `navigator.userAgent` contains `Edg/`. |
 | A command says "no daemon here, using the one attached from <dir>" | Expected: this cwd has no daemon, exactly one is registered in `~/.ghax/daemons/`, and ghax used it. If that's the wrong one, set the printed `GHAX_STATE_FILE`. With several running, the error lists each one's `GHAX_STATE_FILE`; set one, don't guess. |
 
-So there are two lanes; pick by what the task needs.
+So there are three lanes; pick by what the task needs.
 
 ### Lane 1 — the user's real session, via the ghax bridge (v0.5+)
 
@@ -202,6 +204,35 @@ Rules and caveats:
 - Quitting/killing any Edge instance closes its tabs — **ask first**.
 - Custom data dirs must never live in `/tmp` (wiped on reboot).
 
+### Lane 3 — a throwaway browser (`--ephemeral`, macOS, v0.23+)
+
+A fresh Microsoft Edge Beta profile that is deleted when you detach:
+
+```bash
+export GHAX_STATE_FILE=/tmp/ghax-<session>.json   # own daemon, as always
+ghax attach --ephemeral ACME01-review   # implies --launch; prints the profile folder
+ghax goto https://portal.example.com    # full CDP verb surface, like Lane 2
+ghax ephemeral list                     # every open one: label, port, pid, folder
+ghax detach                             # closes the browser, deletes the profile
+```
+
+- **Same label = same session.** Its tabs and windows share cookies, so SSO
+  works. Two labels share nothing. Attaching to an open label reuses it.
+- **Always pass a label.** Without one it falls back to `--name`, then
+  `GHAX_AGENT`, then `scratch-<pid>`.
+- **Everything in it is lost on `detach`**: logins, download history, storage.
+  `ghax restart` keeps it. For logins that must persist use Lane 1, or Lane 2
+  with `--data-dir`.
+- **Close only your own.** `ghax ephemeral close <label>` works from anywhere,
+  so check `ghax ephemeral list` first: other sessions' browsers are listed too.
+- **It is Edge Beta on purpose.** A separate app from Edge, so links opened from
+  other apps never land in it. ghax refuses any other binary; don't work around
+  that by pointing it at stable Edge.
+- Can't be combined with `--data-dir`, `--load-extension` or `--extension`.
+- Opens a visible window, so the Lane 2 approval rule applies.
+- `Daemon did not become healthy within 15s` has been seen on a heavily loaded
+  Mac. ghax closes the browser it launched; attach again.
+
 ## Command cheat sheet
 
 ```bash
@@ -211,6 +242,9 @@ ghax attach --launch --browser edge      # launches a scratch-profile Edge
 ghax attach --launch --load-extension ./my-ext --data-dir /tmp/dev-profile
                                          # launch with an unpacked extension
                                          # pre-loaded into an isolated profile
+ghax attach --ephemeral ACME01-review    # throwaway Edge Beta (macOS); detach deletes its profile
+ghax ephemeral list                      # open throwaway browsers, every session's
+ghax ephemeral close ACME01-review       # close one from anywhere, delete its folder
 ghax status                              # tabs, targets, ext count
 ghax detach                              # clean daemon shutdown
 
