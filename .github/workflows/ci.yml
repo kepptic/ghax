@@ -50,12 +50,39 @@ jobs:
         with:
           command: check advisories bans licenses sources
 
+  # macOS is built and tested by scripts/mac-gate.sh, which records a commit
+  # status. On main this job fails when a release is due and that status is
+  # missing; auto-release only runs after a green ci, so no automatic release
+  # ships without it. Fix: run `npm run mac-gate` on main's tip, then re-run this job.
+  mac-gate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Check the recorded macOS pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(bash scripts/bump-version.sh --print-next | tail -1)" = none ]; then
+            echo "No release due, macOS pass not needed."
+          else
+            bash scripts/mac-gate.sh --verify
+          fi
+
   build:
     needs: typecheck
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # No macos-latest: scripts/mac-gate.sh covers macOS on our own machines.
+        os: [ubuntu-latest, windows-latest]
         node: ['24', '26']
     runs-on: ${{ matrix.os }}
     steps:

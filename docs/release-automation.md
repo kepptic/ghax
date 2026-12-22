@@ -44,6 +44,23 @@ Two files do the work:
    see below). Or pass `release-workflow: ''` to skip dispatching anything
    and just cut the tag.
 
+## ghax only: the macOS pass
+
+ghax's `ci` has no macOS jobs. `npm run mac-gate` (`scripts/mac-gate.sh`)
+does that work through `bq` and on the Mac it runs on, then records a
+`mac-gate` status on the commit. On main, the `mac-gate` job in `ci.yml`
+looks for that status whenever a release is due and fails if it is missing,
+which stops auto-release. A pass on the PR head counts if main has exactly
+the same tree after the merge.
+
+If the job fails on main: run `npm run mac-gate` on main's tip, then
+re-run the failed job. Two manual routes skip CI and this check:
+`workflow_dispatch` on `auto-release`, and `npm run release`. Run
+`npm run mac-gate` yourself before using them.
+
+`release.yml` still builds the published Mac downloads on GitHub, because
+the provenance attestation is signed there.
+
 ## Adoption path 1 — copy the files
 
 ```bash

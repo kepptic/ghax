@@ -85,6 +85,12 @@ SKIP_CHECK=1 git commit     # bypass the hook (discouraged)
 CI runs those, plus `cargo fmt --all --check`, `cargo clippy -D warnings`, `cargo-deny`
 and `npm audit`, on Node 24 and 26. Third-party actions are pinned by SHA.
 
+CI covers Linux and Windows. macOS runs on our own machines: push your
+branch, then run `npm run mac-gate` on an Apple Silicon Mac with `bq`. It
+builds both Mac binaries, runs the tests and the live Edge Beta checks, and
+records the pass on the commit. Outside contributors can skip it; a
+maintainer runs it before merging.
+
 The hook lives at `.githooks/pre-commit` (tracked in the repo). After
 cloning, wire it up once per clone:
 

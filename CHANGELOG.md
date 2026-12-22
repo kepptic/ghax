@@ -5,8 +5,9 @@ All notable changes to ghax are tracked here.
 Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Changed
 
-_No changes yet._
+- CI no longer waits for GitHub's macOS runners. `npm run mac-gate` builds and checks both Mac binaries on our own machines and records the pass; CI on main requires it before a release is cut.
 
 ## [0.24.0] - 2026-12-22
 ### Added
