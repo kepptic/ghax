@@ -97,6 +97,9 @@ jobs:
       # Always check out main's current tip. If another push landed after the
       # ci run that triggered this job, the next step stops: that tip has not
       # passed ci yet, and its own ci run will trigger its own release.
+      # ghax only: a repo whose ci skips some pushes (paths-ignore) would
+      # never get that second run. After a [skip ci] push here, dispatch this
+      # workflow by hand.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,7 +110,7 @@ jobs:
       - name: Check main is still the commit ci passed
         id: tip
         env:
-          CI_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+          CI_SHA: ${{ github.repository == 'kepptic/ghax' && github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
         run: |
           TIP="$(git rev-parse HEAD)"
           if [ -n "$CI_SHA" ] && [ "$CI_SHA" != "$TIP" ]; then

@@ -54,8 +54,9 @@ which stops auto-release. A pass on the PR head counts if main has exactly
 the same tree after the merge.
 
 If the job fails on main: run `npm run mac-gate` on main's tip, then
-re-run the failed job. `workflow_dispatch` on `auto-release` still skips CI
-and this check.
+re-run the failed job. Two manual routes skip CI and this check:
+`workflow_dispatch` on `auto-release`, and `npm run release`. Run
+`npm run mac-gate` yourself before using them.
 
 `release.yml` still builds the published Mac downloads on GitHub, because
 the provenance attestation is signed there.

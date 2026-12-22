@@ -14,10 +14,11 @@
 # Runs three independent parts at once, on the committed tree:
 #   mac    bq (class apple): release builds for arm64 and x86_64. The x86_64
 #          binary runs on the Intel build host, the arm64 one runs here, then
-#          the live Edge Beta checks run if Edge Beta is installed.
+#          the live Edge Beta checks run here.
 #   linux  bq (class cargo): cargo test.
 #   checks here: typecheck, lint, cargo fmt, clippy.
-# When bq has no host (exit 75), the build and the tests run here instead.
+# When bq has no host (exit 75), the builds and the tests run here instead, the
+# x86_64 binary under Rosetta. A pass always means every check above ran.
 #
 # Why no self-hosted GitHub runner: this repo is public, so a stranger's pull
 # request could run code on our machines.
@@ -73,12 +74,24 @@ fi
 
 [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || die "needs an Apple Silicon Mac to run the arm64 binary"
 [ -z "$(git status --porcelain)" ] || die "uncommitted changes: a pass is recorded per commit, so commit first"
-[ -d node_modules ] || die "run 'npm ci' first"
+[ ! -L node_modules ] || die "node_modules is a symlink: npm ci would change another checkout"
+[ -d "/Applications/Microsoft Edge Beta.app" ] || die "Microsoft Edge Beta is not installed, the live checks need it"
 command -v bq >/dev/null 2>&1 || die "bq is not on PATH"
 HEAD_SHA="$(git rev-parse HEAD)"
 VERSION="$(node -p 'require("./package.json").version')"
 LOGS="$(mktemp -d)"
+PIDS=""
 trap 'rm -rf "$LOGS"' EXIT
+# Stop the parts and wait for them before the EXIT trap deletes $LOGS: the live
+# checks need the binary in there to close their browsers.
+stop_parts() {
+  trap '' INT TERM
+  for pid in $PIDS; do kill -TERM -- "-$pid" 2>/dev/null || true; done
+  # shellcheck disable=SC2086
+  wait $PIDS 2>/dev/null || true
+  die "stopped, nothing recorded" 1
+}
+trap stop_parts INT TERM
 
 # $1 = binary. It must start and report this tree's version.
 starts() {
@@ -90,7 +103,7 @@ starts() {
 }
 
 part_mac() {
-  local rc=0 bin="$LOGS/ghax" host dir
+  local rc=0 bin="$LOGS/ghax" host dir t
   # Runs on the build host. A Rust version bump installs the new toolchain by
   # itself but not its second target, hence `target add`.
   # shellcheck disable=SC2016  # $CARGO_TARGET_DIR expands on the build host
@@ -105,9 +118,14 @@ part_mac() {
   ' >"$LOGS/bq-mac" 2>&1 || rc=$?
   cat "$LOGS/bq-mac"
   if [ "$rc" = 75 ]; then
-    echo "no bq host: building arm64 here, x86_64 NOT checked"
-    CARGO_BUILD_JOBS=2 cargo build --release -p ghax || return 1
-    cp "${CARGO_TARGET_DIR:-target}/release/ghax" "$bin" || return 1
+    echo "no bq host: building both here"
+    rustup target add aarch64-apple-darwin x86_64-apple-darwin || return 1
+    dir="${CARGO_TARGET_DIR:-target}"
+    for t in x86_64 aarch64; do
+      CARGO_BUILD_JOBS=2 cargo build --release -p ghax --target "$t-apple-darwin" || return 1
+    done
+    starts "$dir/x86_64-apple-darwin/release/ghax" || return 1
+    cp "$dir/aarch64-apple-darwin/release/ghax" "$bin" || return 1
   elif [ "$rc" != 0 ]; then
     return 1
   else
@@ -119,12 +137,8 @@ part_mac() {
   fi
   starts "$bin" || return 1
   npm run -s build || return 1
-  if [ -d "/Applications/Microsoft Edge Beta.app" ]; then
-    GHAX_BIN="$bin" GHAX_DAEMON_BUNDLE="$ROOT/dist/ghax-daemon.mjs" \
-      bash test/ephemeral-smoke.sh || return 1
-  else
-    echo "Edge Beta is not installed: live checks NOT run"
-  fi
+  GHAX_BIN="$bin" GHAX_DAEMON_BUNDLE="$ROOT/dist/ghax-daemon.mjs" \
+    bash test/ephemeral-smoke.sh
 }
 
 part_linux() {
@@ -143,8 +157,14 @@ part_checks() {
     && cargo clippy -p ghax --all-targets -- -D warnings
 }
 
+record() { # $1 = state, $2 = description
+  gh api "repos/$REPO/statuses/$HEAD_SHA" -f state="$1" -f context="$CONTEXT" \
+    -f description="$2" >/dev/null
+}
+
 echo "mac-gate: ${HEAD_SHA:0:7} ($VERSION)"
-PIDS=""
+npm ci >"$LOGS/npm-ci" 2>&1 || { tail -20 "$LOGS/npm-ci"; die "npm ci failed" 1; }
+set -m # each part gets its own process group, so stop_parts can end all of it
 for part in mac linux checks; do
   (
     start=$SECONDS
@@ -155,24 +175,28 @@ for part in mac linux checks; do
 done
 # shellcheck disable=SC2086
 wait $PIDS
+set +m
 
 failed=0
 for part in mac linux checks; do
   result="$(cat "$LOGS/$part.result" 2>/dev/null || echo "FAIL (no result)")"
   echo "  $part: $result"
-  grep -E "NOT (checked|run)|^no bq host|^ephemeral smoke:|^runs:|^test result:" "$LOGS/$part" | sed 's/^/    /' || true
+  grep -E "^no bq host|^ephemeral smoke:|^runs:|^test result:" "$LOGS/$part" | sed 's/^/    /' || true
   case "$result" in
     pass*) ;;
     *) failed=1; echo "    ---- last lines"; tail -25 "$LOGS/$part" | sed 's/^/    /' ;;
   esac
 done
-[ "$failed" = 0 ] || die "failed, nothing recorded" 1
+if [ "$failed" = 1 ]; then
+  # Replaces an earlier pass on this commit.
+  [ "$POST" = 0 ] || record failure "macOS checks failed" || echo "mac-gate: could not record the failure" >&2
+  die "failed" 1
+fi
 [ "$(git rev-parse HEAD)" = "$HEAD_SHA" ] && [ -z "$(git status --porcelain)" ] \
   || die "the checkout changed during the run, nothing recorded" 1
 
 if [ "$POST" = 1 ]; then
-  gh api "repos/$REPO/statuses/$HEAD_SHA" -f state=success -f context="$CONTEXT" \
-    -f description="macOS builds, tests and live checks passed on our own machines" >/dev/null \
+  record success "macOS builds, tests and live checks passed on our own machines" \
     || die "passed, but could not record it: push ${HEAD_SHA:0:7} first, then run again" 1
   echo "mac-gate: pass recorded on ${HEAD_SHA:0:7}"
 else

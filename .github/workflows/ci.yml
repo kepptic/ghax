@@ -52,8 +52,8 @@ jobs:
 
   # macOS is built and tested by scripts/mac-gate.sh, which records a commit
   # status. On main this job fails when a release is due and that status is
-  # missing; auto-release only runs after a green ci, so nothing ships without
-  # it. Fix: run `npm run mac-gate` on main's tip, then re-run this job.
+  # missing; auto-release only runs after a green ci, so no automatic release
+  # ships without it. Fix: run `npm run mac-gate` on main's tip, then re-run this job.
   mac-gate:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
