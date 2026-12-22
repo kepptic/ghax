@@ -48,12 +48,21 @@ done
 # A squash merge gives main a new commit id, so a pass recorded on the PR head
 # counts only when that head has exactly the same tree as this commit.
 verify() {
-  local head tree shas sha other state
+  local head tree shas sha other state tries
   head="$(git rev-parse HEAD)"
   tree="$(git rev-parse 'HEAD^{tree}')"
-  shas="$(gh api "repos/$REPO/commits/$head/pulls" \
-    --jq '.[] | select(.merged_at != null) | .head.sha')" \
-    || die "could not list the pull requests for $head" 1
+  # GitHub links a merge commit to its pull request some seconds after the
+  # merge, and ci on main starts sooner than that, so there it asks again.
+  tries=1
+  [ -z "${GITHUB_ACTIONS:-}" ] || tries=7
+  while :; do
+    shas="$(gh api "repos/$REPO/commits/$head/pulls" \
+      --jq '.[] | select(.merged_at != null) | .head.sha')" \
+      || die "could not list the pull requests for $head" 1
+    tries=$((tries - 1))
+    [ -z "$shas" ] && [ "$tries" -gt 0 ] || break
+    sleep "${GHAX_GATE_WAIT:-10}"
+  done
   for sha in $head $shas; do
     other="$(gh api "repos/$REPO/git/commits/$sha" --jq .tree.sha)" || die "could not read commit $sha" 1
     [ "$other" = "$tree" ] || { echo "mac-gate: ${sha:0:7} has a different tree, skipped"; continue; }
