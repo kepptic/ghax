@@ -91,7 +91,7 @@ this.
 | `ghax attach` prints "No running browser found on CDP port" / nothing on `:9222` / no `DevToolsActivePort` file | Expected on the real profile since Edge 150. Do **not** relaunch the real Edge with `--remote-debugging-port` — it's silently ignored. Use Lane 1 (bridge) for the real session, or Lane 2 (`--launch`) for a scratch instance. |
 | Tempted to **copy the real profile** into a non-default `--user-data-dir` to get CDP + logins | **Don't.** The copy gets extensions/settings but **zero logins** — cookies/passwords are encrypted per data-dir and won't decrypt in a copy (verified 2026-07-12). Use the bridge. |
 | Clean-room / CI / extension dev / you explicitly don't want the real session | **Lane 2** — `ghax attach --launch` (scratch profile). |
-| Sign in somewhere **without touching any saved profile**, or keep two accounts/tenants apart (InPrivate-like, but SSO works across its tabs) | **Lane 3** — `ghax attach --ephemeral <label>`. One label per account or purpose; `ghax detach` deletes the profile. |
+| Sign in somewhere **without touching any saved profile**, or keep two accounts/tenants apart (InPrivate-like, but SSO works across its tabs) | **Lane 3** — `ghax attach --ephemeral <label>`. One label and one `GHAX_STATE_FILE` per account or purpose; `ghax detach` deletes the profile. |
 | Bridge verb errors "not supported over the extension bridge yet" | That verb needs browser-context (viewport/responsive, qa, perf, gestures, the `ext` family). Switch to Lane 2 (`--launch`) for it. |
 | Bridge connected but `goto`/commands return "Cannot attach to this target" | The controlled tab landed on a privileged page (`chrome://`, `edge://`, cert-error/`chrome-error://` interstitial) — `chrome.debugger` can't attach there. `goto` self-recovers via `chrome.tabs.update`; if stuck, `ghax bridge control --active` after navigating the tab to a normal page. |
 | Bridge error `BRIDGE_TAB_EXTENSION_FRAME` / "Cannot access a chrome-extension:// URL of different extension" | Another extension (e.g. Hudu Assist on Autotask) put its own frame in the page. The bridge already removed those frames and retried before you saw this, so it is still failing: the extension re-injects, the frame is unreachable, stripping is off (`ghaxStripExtensionFrames: false` in the bridge's `chrome.storage.local`), or the loaded bridge extension predates the fix (reload it). Next: disable that extension for the site, or use Lane 2 (`ghax attach --launch`). Switching tabs does not help. |
@@ -217,7 +217,15 @@ ghax detach                             # closes the browser, deletes the profil
 ```
 
 - **Same label = same session.** Its tabs and windows share cookies, so SSO
-  works. Two labels share nothing. Attaching to an open label reuses it.
+  works. Two labels share nothing. Attaching to an open label reuses it, unless
+  another session's daemon drives it (refused, exit 2).
+- **One `GHAX_STATE_FILE` per label.** If the state file already has a live
+  daemon, `attach --ephemeral other-label` prints `already attached`, exits 0
+  and you keep driving the first account.
+- **After 30 idle minutes the daemon exits but the browser stays open, still
+  signed in.** `ghax detach` then says `not attached` and closes nothing: run
+  `ghax ephemeral close <label>`. Finish by checking your label is gone from
+  `ghax ephemeral list`.
 - **Always pass a label.** Without one it falls back to `--name`, then
   `GHAX_AGENT`, then `scratch-<pid>`.
 - **Everything in it is lost on `detach`**: logins, download history, storage.
@@ -226,12 +234,13 @@ ghax detach                             # closes the browser, deletes the profil
 - **Close only your own.** `ghax ephemeral close <label>` works from anywhere,
   so check `ghax ephemeral list` first: other sessions' browsers are listed too.
 - **It is Edge Beta on purpose.** A separate app from Edge, so links opened from
-  other apps never land in it. ghax refuses any other binary; don't work around
+  other apps don't land in it (as long as Beta isn't the default browser). ghax refuses any other binary; don't work around
   that by pointing it at stable Edge.
 - Can't be combined with `--data-dir`, `--load-extension` or `--extension`.
 - Opens a visible window, so the Lane 2 approval rule applies.
 - `Daemon did not become healthy within 15s` has been seen on a heavily loaded
-  Mac. ghax closes the browser it launched; attach again.
+  Mac. ghax then closes the browser and deletes its profile, on `restart` and
+  reuse too, so its logins are gone: attach again and sign in again.
 
 ## Command cheat sheet
 
