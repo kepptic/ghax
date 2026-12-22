@@ -851,8 +851,15 @@ fn clear_state(cfg: &Config) {
     let _ = std::fs::remove_file(&cfg.state_file);
 }
 
-/// Poll state file + health until the daemon is live, mirroring `spawnDaemon`
-/// in cli.ts: 100ms tick, 15s deadline.
+/// How long a daemon may take to become healthy. Playwright's connect gives up
+/// by itself after 30s and says why, so wait longer than that: the user gets
+/// its reason, and a slow browser on a loaded machine still attaches.
+const DAEMON_START_SECS: u64 = 45;
+
+/// Poll state file + health until the daemon is live, on a 100ms tick.
+///
+/// On timeout the daemon is stopped. Left running, it could finish connecting
+/// later and write its own state over that of the next `ghax attach`.
 ///
 /// `stderr_path` (optional): if the daemon dies before health, read its stderr
 /// from this file and surface it in the error message — fix for BUG-001 where
@@ -860,10 +867,11 @@ fn clear_state(cfg: &Config) {
 /// discarded and the user got the unhelpful "didn't become healthy" message.
 fn wait_for_daemon(
     cfg: &Config,
-    expected_pid: u32,
+    child: &mut std::process::Child,
     stderr_path: Option<&std::path::Path>,
 ) -> Result<DaemonState> {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(DAEMON_START_SECS);
+    let expected_pid = child.id();
     let client = crate::http::local_client_builder()
         .timeout(Duration::from_millis(1500))
         .build()?;
@@ -882,8 +890,9 @@ fn wait_for_daemon(
             }
         }
         // Daemon died before becoming healthy — surface its stderr immediately
-        // instead of waiting out the 15s deadline.
-        if !state::is_process_alive(expected_pid as i32) {
+        // instead of waiting out the deadline. try_wait, not kill(pid, 0): an
+        // exited child stays a zombie until reaped, and a zombie looks alive.
+        if !matches!(child.try_wait(), Ok(None)) {
             return Err(daemon_failure(
                 stderr_path,
                 "exited before becoming healthy",
@@ -891,9 +900,14 @@ fn wait_for_daemon(
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    // SAFETY: plain kill(2) on our own child, not reaped yet, so the pid is
+    // still its own.
+    unsafe {
+        libc_kill(expected_pid as i32, 15);
+    }
     Err(daemon_failure(
         stderr_path,
-        "did not become healthy within 15s",
+        &format!("did not become healthy within {DAEMON_START_SECS}s"),
     ))
 }
 
@@ -1182,13 +1196,12 @@ fn run_spawn_retry_loop(
     for attempt in 0..2 {
         let (stderr_path, stderr_file) = open_stderr_capture(cfg)?;
         let mut cmd = build_cmd(stderr_file);
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|e| anyhow::anyhow!("Failed to spawn daemon (node {bundle:?}): {e}"))?;
-        let pid = child.id();
-        drop(child); // daemon runs independently
 
-        match wait_for_daemon(cfg, pid, Some(&stderr_path)) {
+        // Dropping `child` afterwards leaves the daemon running on its own.
+        match wait_for_daemon(cfg, &mut child, Some(&stderr_path)) {
             Ok(state) => {
                 let _ = std::fs::remove_file(&stderr_path);
                 return Ok(state);

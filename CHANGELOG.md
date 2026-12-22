@@ -9,6 +9,11 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - CI no longer waits for GitHub's macOS runners. `npm run mac-gate` builds and checks both Mac binaries on our own machines and records the pass; CI on main requires it before a release is cut.
 
+### Fixed
+
+- `ghax attach` waits up to 45 s for its daemon instead of 15 s, so it still attaches to a slow browser on a loaded machine. A daemon that never becomes healthy is stopped; it used to stay behind, where it could take over the state file of a later attach.
+- `ghax attach` reports a daemon that dies during startup at once, with its error. It used to wait out the whole timeout first.
+
 ## [0.24.0] - 2026-12-22
 ### Added
 

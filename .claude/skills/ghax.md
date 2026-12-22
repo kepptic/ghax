@@ -236,8 +236,13 @@ ghax detach                             # closes the browser, deletes the profil
   refuses any other binary; don't work around that by pointing it at stable Edge.
 - Can't be combined with `--data-dir`, `--load-extension` or `--extension`.
 - Opens a visible window, so the Lane 2 approval rule applies.
-- `Daemon did not become healthy within 15s` has been seen on a heavily loaded
-  Mac. Attach again. A browser that was already open keeps its logins.
+- `Daemon did not become healthy` or a connect timeout means the browser was too
+  slow to answer, usually on a heavily loaded Mac. Wait a minute and run the same
+  attach again. A browser that was already open keeps its logins.
+- **Never `pkill`/`pgrep -f` a ghax daemon.** Use `ghax detach` with its
+  `GHAX_STATE_FILE`. On macOS an option after the pattern (`pkill -f x -n`) is
+  another pattern: on 2026-12-22 that closed a signed-in browser, Docker Desktop
+  and Teams.
 
 **Kept Edge Beta profile** (same app, nothing is ever deleted): use it when a
 session needs the same signed-in account every time.
