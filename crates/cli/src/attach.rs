@@ -876,7 +876,7 @@ fn wait_for_daemon(
         .timeout(Duration::from_millis(1500))
         .build()?;
 
-    while Instant::now() < deadline {
+    loop {
         if let Some(s) = state::read_state(cfg)
             && s.pid == expected_pid as i32
         {
@@ -898,17 +898,39 @@ fn wait_for_daemon(
                 "exited before becoming healthy",
             ));
         }
+        // Checked after the health probe, so a daemon that got ready during the
+        // last sleep still counts.
+        if Instant::now() >= deadline {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
-    // SAFETY: plain kill(2) on our own child, not reaped yet, so the pid is
-    // still its own.
-    unsafe {
-        libc_kill(expected_pid as i32, 15);
-    }
+    stop_child(child);
     Err(daemon_failure(
         stderr_path,
         &format!("did not become healthy within {DAEMON_START_SECS}s"),
     ))
+}
+
+/// Stop a daemon this call spawned and wait until it is gone, so an immediate
+/// retry can't meet it. SIGTERM first (the daemon removes its state file), then
+/// a hard kill. Windows has no SIGTERM and goes straight to the hard kill.
+fn stop_child(child: &mut std::process::Child) {
+    if cfg!(unix) {
+        // SAFETY: plain kill(2) on our own child, not reaped yet, so the pid is
+        // still its own.
+        unsafe {
+            libc_kill(child.id() as i32, 15);
+        }
+        for _ in 0..30 {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// True when the daemon's stderr indicates a missing bare-import module —
@@ -2582,6 +2604,18 @@ fn ensure_build_info(dir: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_child_ends_a_process_that_ignores_sigterm() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "trap '' TERM; while :; do sleep 0.1; done"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        stop_child(&mut child);
+        assert!(matches!(child.try_wait(), Ok(Some(_))));
+    }
 
     #[test]
     fn bootstrap_versions_match_package_json() {
