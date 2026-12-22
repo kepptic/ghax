@@ -253,8 +253,9 @@ pub fn adopt(dir: &Path, cfg: &Config) {
     {
         let previous = std::mem::replace(&mut rec.state_file, cfg.state_file.clone());
         rec.shared_with.retain(|s| !same_path(s, &cfg.state_file));
-        if crate::browser_owner::other_owner(cfg, rec.cdp_port)
-            .is_some_and(|o| same_path(&o.state_file, &previous))
+        if crate::browser_owner::other_owners(cfg, rec.cdp_port)
+            .iter()
+            .any(|o| same_path(&o.state_file, &previous))
         {
             rec.shared_with.push(previous);
         }
@@ -547,10 +548,14 @@ pub fn close_for_state(cfg: &Config) -> Vec<String> {
                     owner.describe()
                 );
                 // Hand it over, or no later detach would ever close it.
+                // The current driver stays on record, so three sharers can
+                // leave in any order.
                 let mut rec = inst.record.clone();
-                rec.shared_with
-                    .retain(|s| !same_path(s, &cfg.state_file) && !same_path(s, &owner.state_file));
-                rec.state_file = owner.state_file;
+                rec.shared_with.retain(|s| !same_path(s, &cfg.state_file));
+                if same_path(&rec.state_file, &cfg.state_file) {
+                    rec.shared_with.retain(|s| !same_path(s, &owner.state_file));
+                    rec.state_file = owner.state_file;
+                }
                 let _ = write_record(&inst.dir, &rec);
                 continue;
             }

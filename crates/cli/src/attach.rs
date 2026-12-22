@@ -2412,7 +2412,21 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
     let has = |f: &str| parsed.flags.contains_key(f);
     let flag = |f: &str| parsed.flags.get(f).and_then(|v| v.as_str());
     let mut p = parsed.clone();
-    if let Some(label) = crate::ephemeral::label_for_state(cfg) {
+    let recorded = state::read_state(cfg);
+    // The URL carries the browser's own id: after a crash or reboot another
+    // session's browser can answer on the recorded port. Three tries, since
+    // one slow answer is not a closed browser.
+    let same_browser = recorded.as_ref().is_some_and(|st| {
+        crate::browser_owner::cdp_port_of(&st.browser_url).is_some_and(|port| {
+            (0..3).any(|_| probe_cdp(port).is_some_and(|ep| ep.browser_url == st.browser_url))
+        })
+    });
+    let label = if recorded.is_some() && !same_browser {
+        None
+    } else {
+        crate::ephemeral::label_for_state(cfg)
+    };
+    if let Some(label) = label {
         if ["data-dir", "load-extension", "extension"]
             .into_iter()
             .any(has)
@@ -2431,8 +2445,11 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
     } else if !["port", "launch", "data-dir", "extension", "ephemeral"]
         .into_iter()
         .any(has)
-        && let Some(st) = state::read_state(cfg)
     {
+        let Some(st) = recorded.as_ref() else {
+            eprintln!("not attached, so there is nothing to restart; run 'ghax attach'");
+            return Ok(EXIT_NOT_ATTACHED);
+        };
         // Go back to the same browser: a port scan could pick another one,
         // signed in to another account.
         let Some(port) = crate::browser_owner::cdp_port_of(&st.browser_url) else {
@@ -2448,10 +2465,9 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
         }
         // Naming a different browser keeps the scan.
         if wanted.is_none_or(|w| w == "edge-beta" || w == st.browser_kind) {
-            // Three tries: one slow answer is not a closed browser.
-            if !(0..3).any(|_| probe_cdp(port).is_some()) {
+            if !same_browser {
                 eprintln!(
-                    "the browser on :{port} doesn't answer, so there is nothing to restart onto.\n  Run 'ghax detach', then 'ghax attach'."
+                    "the browser this daemon drove no longer answers on :{port}, so there is nothing to restart onto.\n  Run 'ghax detach', then 'ghax attach'."
                 );
                 return Ok(EXIT_NOT_ATTACHED);
             }
@@ -2462,12 +2478,14 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
         }
     }
     // A browser we already share stays shared.
-    if let Some(port) = state::read_state(cfg)
-        .and_then(|st| crate::browser_owner::cdp_port_of(&st.browser_url))
-        .filter(|port| {
-            p.flags.contains_key("ephemeral")
-                || p.flags.get("port").and_then(|v| v.as_str()) == Some(&port.to_string())
-        })
+    if same_browser
+        && let Some(port) = recorded
+            .as_ref()
+            .and_then(|st| crate::browser_owner::cdp_port_of(&st.browser_url))
+            .filter(|port| {
+                p.flags.contains_key("ephemeral")
+                    || p.flags.get("port").and_then(|v| v.as_str()) == Some(&port.to_string())
+            })
         && crate::browser_owner::other_owner(cfg, port).is_some()
     {
         p.flags

@@ -120,6 +120,14 @@ GHAX_STATE_FILE="$TMP/c.json" "$GHAX" attach --ephemeral ACME01-smoke-link --tak
 port="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["port"])' "$TMP/c.json")"
 curl -s -m 5 -X POST "http://127.0.0.1:$port/shutdown" >/dev/null || true
 for _ in $(seq 50); do [ -e "$TMP/c.json" ] || break; sleep 0.1; done
+# a stale state file whose port now belongs to another browser: never adopt it
+python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));d["pid"]=999999;d["browserUrl"]=d["browserUrl"].rsplit("/",1)[0]+"/other-browser";json.dump(d,open(sys.argv[2],"w"))' "$A" "$TMP/stale.json"
+rc=0
+GHAX_STATE_FILE="$TMP/stale.json" "$GHAX" restart >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] && ok "restart refuses a different browser on its old port" || bad "stale restart: exit $rc"
+rc=0
+GHAX_STATE_FILE="$TMP/none.json" "$GHAX" restart >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] && ok "restart with nothing attached is refused" || bad "empty restart: exit $rc"
 GHAX_STATE_FILE="$A" "$GHAX" detach >/dev/null
 [ -n "$LINK" ] && [ ! -e "$LINK" ] && ok "the last detach deleted the shared folder" || bad "folder left: $LINK"
 

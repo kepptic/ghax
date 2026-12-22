@@ -147,9 +147,17 @@ pub fn cdp_port_of(browser_url: &str) -> Option<u16> {
 /// A live daemon other than ours (different state file) whose browser is on
 /// `cdp_port`.
 pub fn other_owner(cfg: &Config, cdp_port: u16) -> Option<RegistryEntry> {
-    let dir = state::registry_dir()?;
+    other_owners(cfg, cdp_port).into_iter().next()
+}
+
+/// All of them: `--takeover` lets several daemons share one browser.
+pub fn other_owners(cfg: &Config, cdp_port: u16) -> Vec<RegistryEntry> {
+    let Some(dir) = state::registry_dir() else {
+        return vec![];
+    };
     let mine = normalize(&cfg.state_file);
-    state::live_registered_daemons(&dir).into_iter().find(|e| {
+    let mut found = state::live_registered_daemons(&dir);
+    found.retain(|e| {
         if normalize(&e.state_file) == mine {
             return false;
         }
@@ -158,9 +166,11 @@ pub fn other_owner(cfg: &Config, cdp_port: u16) -> Option<RegistryEntry> {
             .and_then(|s| serde_json::from_str::<DaemonState>(&s).ok())
             .and_then(|st| cdp_port_of(&st.browser_url))
             == Some(cdp_port)
-            // A reused pid isn't a daemon: require /health on its port.
-            && daemon_answers(e.port)
-    })
+            // A reused pid isn't a daemon: require /health, or a daemon
+            // command line when it is only too busy to answer.
+            && (daemon_answers(e.port) || state::pid_is_ghax_daemon(e.pid))
+    });
+    found
 }
 
 /// Display form of a probed profile.
