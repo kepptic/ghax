@@ -60,7 +60,11 @@ verify() {
     state="$(gh api "repos/$REPO/commits/$sha/status" \
       --jq "[.statuses[] | select(.context == \"$CONTEXT\")][0].state // \"none\"")" || continue
     echo "mac-gate: ${sha:0:7} is $state"
-    [ "$state" = success ] && return 0
+    # HEAD comes first, so a failure on main's tip beats an older PR pass.
+    case "$state" in
+      success) return 0 ;;
+      failure | error) break ;;
+    esac
   done
   echo "mac-gate: no recorded pass for this tree (${head:0:7})." >&2
   echo "  Fix: check out ${head:0:7} on a Mac with bq, run 'npm run mac-gate', then re-run this job." >&2
