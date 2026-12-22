@@ -71,6 +71,9 @@ include = ["dist/ghax-daemon.mjs", "dist/ghax-native-host.mjs", "vendor/axe-core
 "actions/attest" = "1e69f48acb82d1966a394da916b4c1698aa569d6"            # v4.2.2
 
 # macos-14 jobs were cancelled before any step ran (v0.16.1, v0.16.2, v0.17.1),
-# so the whole release skipped publishing. Pin the arm64 Mac build to macos-15.
+# so the whole release skipped publishing. macos-15 then ran out of machines too
+# (v0.24.1, twice) while the Intel pool answered in seconds. An Intel Mac
+# cross-compiles arm64, so both Mac builds use it. It cannot run the arm64
+# binary: `npm run mac-gate` does that before the merge.
 [dist.github-custom-runners]
-aarch64-apple-darwin = "macos-15"
+aarch64-apple-darwin = "macos-15-intel"

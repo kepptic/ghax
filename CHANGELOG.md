@@ -6,7 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-_No changes yet._
+### Changed
+
+- The Apple Silicon download is built on GitHub's Intel Macs. The Apple Silicon ones ran out of machines and v0.24.1 was never published; everything listed under 0.24.1 ships here.
 
 ## [0.24.1] - 2026-12-22
 ### Changed
