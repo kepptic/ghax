@@ -51,9 +51,31 @@ case "$again" in *refusing*|*reusing*) ok "open label is reused, not relaunched"
 GHAX_STATE_FILE="$A" "$GHAX" restart >/dev/null 2>&1 || true
 kept="$(GHAX_STATE_FILE="$A" "$GHAX" eval 'document.cookie' 2>/dev/null || true)"
 [ -d "$DA" ] && case "$kept" in *only-a*) true ;; *) false ;; esac && ok "restart keeps the browser and its cookie" || bad "restart lost label a (cookie: '$kept')"
-GHAX_STATE_FILE="$A" "$GHAX" detach >/dev/null
-[ ! -e "$DA" ] && ok "detach deleted label a's folder" || bad "folder left: $DA"
+# another label on an attached state file is refused, not silently ignored
+rc=0
+GHAX_STATE_FILE="$A" "$GHAX" attach --ephemeral ACME01-smoke-other --headless >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] && [ -z "$(dir_of ACME01-smoke-other)" ] && ok "second label on one state file is refused" || bad "second label: exit $rc"
+rc=0
+GHAX_STATE_FILE="$A" "$GHAX" attach --ephemeral ACME01-smoke-a --headless >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 0 ] && ok "same label on its own state file is accepted" || bad "same label: exit $rc"
+# a daemon that cannot start must not cost the open browser its sign-ins
+echo 'process.exit(1)' >"$TMP/broken.mjs"
+rc=0
+GHAX_DAEMON_BUNDLE="$TMP/broken.mjs" GHAX_STATE_FILE="$A" "$GHAX" restart >/dev/null 2>&1 || rc=$?
+GHAX_STATE_FILE="$A" "$GHAX" attach --ephemeral ACME01-smoke-a --headless >/dev/null 2>&1 || true
+kept="$(GHAX_STATE_FILE="$A" "$GHAX" eval 'document.cookie' 2>/dev/null || true)"
+[ "$rc" -ne 0 ] && [ -d "$DA" ] && case "$kept" in *only-a*) true ;; *) false ;; esac && ok "failed restart keeps the browser and its cookie" || bad "failed restart: exit $rc, cookie '$kept'"
+# the idle exit runs the same shutdown as POST /shutdown: state file gone, browser open
+port="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["port"])' "$A")"
+curl -s -m 5 -X POST "http://127.0.0.1:$port/shutdown" >/dev/null || true
+for _ in $(seq 50); do [ -e "$A" ] || break; sleep 0.1; done
+[ ! -e "$A" ] && [ -d "$DA" ] && ok "daemon exit leaves the browser open" || bad "daemon exit setup"
+GHAX_STATE_FILE="$A" "$GHAX" detach >/dev/null 2>&1
+[ ! -e "$DA" ] && ok "detach after the daemon exited deleted label a's folder" || bad "folder left: $DA"
+pid_b="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["pid"])' "$B")"
 "$GHAX" ephemeral close ACME01-smoke-b >/dev/null
+for _ in $(seq 30); do kill -0 "$pid_b" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$pid_b" 2>/dev/null && bad "label b's daemon still runs" || ok "ephemeral close stopped label b's daemon"
 [ ! -e "$DB" ] && ok "ephemeral close deleted label b's folder" || bad "folder left: $DB"
 
 # 3. LaunchServices link never lands in an ephemeral instance
@@ -74,7 +96,34 @@ if [ "$handler" = "/Applications/Microsoft Edge.app" ]; then
     end repeat
   end tell" >/dev/null 2>&1 || echo "note: close the $TOKEN probe tab by hand"
 fi
+LINK="$(dir_of ACME01-smoke-link)"
 GHAX_STATE_FILE="$A" "$GHAX" detach >/dev/null
+[ -n "$LINK" ] && [ ! -e "$LINK" ] && ok "plain detach deleted the folder" || bad "folder left: $LINK"
+
+# 4. a kept Edge Beta profile survives detach with its cookie
+K="$TMP/kept-profile"
+export GHAX_STATE_FILE="$TMP/k.json"
+kept_attach() { "$GHAX" attach --launch --browser edge-beta --data-dir "$K" --headless >/dev/null 2>&1; }
+kept_quit() {
+  local pid
+  pid="$(ps -axww -o pid=,command= | grep -F -- "--user-data-dir=$K " | grep -v -- '--type=\|grep' | awk '{print $1}')"
+  [ "$(echo "$pid" | wc -w)" -eq 1 ] || return 0
+  kill "$pid"
+  for _ in $(seq 60); do kill -0 "$pid" 2>/dev/null || return 0; sleep 0.1; done
+}
+kept_attach || true
+case "$("$GHAX" eval 'navigator.userAgent' 2>/dev/null || true)" in *Edg/*) ok "edge-beta launches on a kept profile" ;; *) bad "edge-beta did not launch" ;; esac
+"$GHAX" goto "$URL" >/dev/null || true
+"$GHAX" eval 'document.cookie="ghaxkeep=yes; path=/; max-age=600"' >/dev/null || true
+"$GHAX" detach >/dev/null
+[ -d "$K" ] && ok "detach keeps a --data-dir profile" || bad "kept profile deleted"
+kept_quit
+kept_attach || true
+"$GHAX" goto "$URL" >/dev/null || true
+case "$("$GHAX" eval 'document.cookie' 2>/dev/null || true)" in *ghaxkeep=yes*) ok "kept profile still has its cookie after a restart" ;; *) bad "kept profile lost its cookie" ;; esac
+"$GHAX" detach >/dev/null || true
+kept_quit
+unset GHAX_STATE_FILE
 
 echo "ephemeral smoke: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

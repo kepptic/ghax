@@ -75,7 +75,8 @@ impl BrowserKind {
 
     fn from_str(s: &str) -> Option<Self> {
         match s {
-            "edge" => Some(BrowserKind::Edge),
+            // Beta reports itself as Edge over CDP; `--launch` picks the app.
+            "edge" | "edge-beta" => Some(BrowserKind::Edge),
             "chrome" => Some(BrowserKind::Chrome),
             "chromium" => Some(BrowserKind::Chromium),
             "brave" => Some(BrowserKind::Brave),
@@ -1379,6 +1380,16 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
             Some(crate::ephemeral::resolve_label(v.as_str().or(agent_name))?)
         }
     };
+    // `--browser edge-beta`: Edge Beta on a profile that is kept, for sign-ins
+    // that must survive `detach`.
+    let want_beta = parsed.flags.get("browser").and_then(|v| v.as_str()) == Some("edge-beta");
+    if want_beta && !launch && explicit_port.is_none() && !parsed.flags.contains_key("extension") {
+        // A port scan can't tell Beta from stable Edge: never guess.
+        eprintln!(
+            "--browser edge-beta needs --launch [--data-dir <dir>], or --port <n> for one that is already open"
+        );
+        return Ok(EXIT_NOT_ATTACHED);
+    }
     let headless = matches!(
         parsed.flags.get("headless"),
         Some(serde_json::Value::Bool(true))
@@ -1420,6 +1431,32 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
                 == Some(true);
 
             if alive {
+                // Saying "already attached" to a different label would leave
+                // the caller working in the wrong account.
+                if let Some(want) = ephemeral_label.as_deref() {
+                    let driven = crate::ephemeral::driven_label(&existing);
+                    let any_label = parsed
+                        .flags
+                        .get("ephemeral")
+                        .and_then(|v| v.as_str())
+                        .is_none()
+                        && agent_name.is_none()
+                        && std::env::var("GHAX_AGENT").map_or(true, |s| s.is_empty());
+                    let same = match driven.as_deref() {
+                        Some(have) => any_label || have == want,
+                        None => false,
+                    };
+                    if !same {
+                        let now = driven.map_or_else(
+                            || format!("another browser ({})", existing.browser_kind),
+                            |l| format!("ephemeral '{l}'"),
+                        );
+                        eprintln!(
+                            "refusing to attach: this state file already drives {now}, not ephemeral '{want}'.\n  Use a separate GHAX_STATE_FILE per label, or run 'ghax detach' first."
+                        );
+                        return Ok(EXIT_NOT_ATTACHED);
+                    }
+                }
                 println!(
                     "already attached — pid {}, port {}, browser {}",
                     existing.pid, existing.port, existing.browser_kind
@@ -1455,6 +1492,7 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
 
     // An open ephemeral browser with this label is reused, not relaunched.
     let mut ephemeral_dir: Option<PathBuf> = None;
+    let mut ephemeral_launched = false;
     if let Some(label) = ephemeral_label.as_deref() {
         crate::ephemeral::verify_binary()?;
         if let Some(inst) = crate::ephemeral::find_live(label) {
@@ -1559,13 +1597,14 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
             return Ok(EXIT_NOT_ATTACHED);
         }
 
-        let beta: Option<BrowserBinary> = match ephemeral_label {
-            Some(_) => Some(BrowserBinary {
+        let beta: Option<BrowserBinary> = if ephemeral_label.is_some() || want_beta {
+            Some(BrowserBinary {
                 kind: BrowserKind::Edge,
                 path: crate::ephemeral::verify_binary()?,
                 label: "Microsoft Edge Beta",
-            }),
-            None => None,
+            })
+        } else {
+            None
         };
         let target = if let Some(ref b) = beta {
             Some(b)
@@ -1630,6 +1669,11 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
         let load_ext = parsed.flags.get("load-extension").and_then(|v| v.as_str());
         let data_dir_opt = match ephemeral_label.as_deref() {
             Some(label) => Some(crate::ephemeral::create_dir(label)?),
+            // Never share stable Edge's default scratch profile: Beta is newer
+            // and upgrades the files it opens.
+            None if want_beta && data_dir_opt.is_none() => {
+                Some(profile_dir_for(&BrowserKind::Edge).with_file_name("edge-beta-profile"))
+            }
             None => data_dir_opt.clone(),
         };
 
@@ -1690,6 +1734,7 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
                 return Err(e);
             }
             ephemeral_dir = Some(dir);
+            ephemeral_launched = true;
         }
         profile = Some(Some(launched.data_dir.clone()));
         endpoint = Some(launched.endpoint);
@@ -1746,8 +1791,15 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
     ) {
         Ok(s) => s,
         Err(e) => {
-            // A throwaway browser nobody drives is closed, not left behind.
+            // A browser this call launched is closed, not left behind. One that
+            // was already open (reuse, restart) holds sign-ins: keep it.
             if let Some(label) = ephemeral_label.as_deref()
+                && !ephemeral_launched
+            {
+                eprintln!(
+                    "ghax: ephemeral '{label}' is still open with its sign-ins. Retry 'ghax attach --ephemeral {label}', or 'ghax ephemeral close {label}' to delete it."
+                );
+            } else if let Some(label) = ephemeral_label.as_deref()
                 && let Some(inst) = crate::ephemeral::find_live(label)
                 && Some(&inst.dir) == ephemeral_dir.as_ref()
                 && crate::browser_owner::other_owner(cfg, ep.port).is_none()
@@ -2203,6 +2255,9 @@ fn detach_impl(cfg: &Config, close_ephemeral: bool) -> Result<i32> {
     };
     let state = match state::read_state(cfg) {
         None => {
+            // The daemon exits by itself when idle and takes its state file
+            // with it; its throwaway browser is still open and signed in.
+            close_eph(cfg);
             println!("not attached");
             print_registered_daemons_hint();
             return Ok(EXIT_OK);

@@ -95,7 +95,7 @@ pub fn verify_binary() -> Result<PathBuf> {
     let bin = PathBuf::from(EDGE_BETA_BIN);
     if !bin.is_file() {
         return Err(anyhow!(
-            "--ephemeral needs Microsoft Edge Beta at {EDGE_BETA_APP} (not installed)"
+            "this needs Microsoft Edge Beta at {EDGE_BETA_APP} (not installed)"
         ));
     }
     let plist = format!("{EDGE_BETA_APP}/Contents/Info.plist");
@@ -117,7 +117,7 @@ pub fn verify_binary() -> Result<PathBuf> {
         .trim();
     if !out.status.success() || team != EXPECTED_TEAM {
         return Err(anyhow!(
-            "refusing --ephemeral: {EDGE_BETA_APP} is signed by team '{team}', expected {EXPECTED_TEAM}"
+            "refusing Edge Beta: {EDGE_BETA_APP} is signed by team '{team}', expected {EXPECTED_TEAM}"
         ));
     }
     // Apple-anchored Developer ID chain with Microsoft's team in the leaf:
@@ -132,26 +132,83 @@ pub fn verify_binary() -> Result<PathBuf> {
         .unwrap_or(false);
     if !ok {
         return Err(anyhow!(
-            "refusing --ephemeral: {EDGE_BETA_APP} fails codesign --verify"
+            "refusing Edge Beta: {EDGE_BETA_APP} fails codesign --verify"
         ));
     }
+    check_arch(&bin, host_cpu())?;
     Ok(bin)
+}
+
+const CPU_X86_64: u32 = 0x0100_0007;
+const CPU_ARM64: u32 = 0x0100_000c;
+
+/// The Mac's real CPU. Asks sysctl because an Intel ghax under Rosetta would
+/// report x86_64 for itself; the key is missing on Intel Macs.
+#[cfg(target_os = "macos")]
+fn host_cpu() -> u32 {
+    let arm = std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "hw.optional.arm64"])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "1");
+    if arm { CPU_ARM64 } else { CPU_X86_64 }
+}
+
+/// CPU types in a Mach-O header (thin 64-bit, or universal). Read here rather
+/// than with `lipo`, which needs the Xcode command line tools.
+fn macho_cpus(head: &[u8]) -> Vec<u32> {
+    let be = |at: usize| {
+        head.get(at..at + 4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    // fat_arch is 20 bytes, fat_arch_64 is 32; cputype comes first in both.
+    let entry = match be(0) {
+        Some(0xcafe_babe) => 20,
+        Some(0xcafe_babf) => 32,
+        // Thin 64-bit little-endian: the cputype follows the magic.
+        Some(0xcffa_edfe) => return be(4).map(u32::swap_bytes).into_iter().collect(),
+        _ => return vec![],
+    };
+    let count = be(4).unwrap_or(0).min(16) as usize;
+    (0..count).filter_map(|i| be(8 + i * entry)).collect()
+}
+
+/// macOS refuses to open an Intel-only Edge Beta on Apple silicon, while a
+/// direct launch runs it under Rosetta: say so instead of half-working.
+fn check_arch(bin: &Path, host: u32) -> Result<()> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(bin)
+        .and_then(|f| f.take(1024).read_to_end(&mut head))
+        .map_err(|e| anyhow!("cannot read {}: {e}", bin.display()))?;
+    if macho_cpus(&head).contains(&host) {
+        return Ok(());
+    }
+    let need = if host == CPU_ARM64 {
+        "Apple silicon"
+    } else {
+        "Intel"
+    };
+    Err(anyhow!(
+        "refusing Edge Beta: {EDGE_BETA_APP} has no {need} build for this Mac. Install Microsoft's universal Edge Beta"
+    ))
 }
 
 #[cfg(not(target_os = "macos"))]
 pub fn verify_binary() -> Result<PathBuf> {
-    Err(anyhow!("--ephemeral is macOS only for now (Edge Beta)"))
+    Err(anyhow!(
+        "--ephemeral and --browser edge-beta are macOS only for now"
+    ))
 }
 
 fn check_bundle_id(id: &str) -> Result<()> {
     if id == "com.microsoft.edgemac" {
         return Err(anyhow!(
-            "refusing --ephemeral: {EDGE_BETA_APP} has the stable Edge bundle id"
+            "refusing Edge Beta: {EDGE_BETA_APP} has the stable Edge bundle id"
         ));
     }
     if id != EXPECTED_BUNDLE_ID {
         return Err(anyhow!(
-            "refusing --ephemeral: bundle id '{id}', expected {EXPECTED_BUNDLE_ID}"
+            "refusing Edge Beta: bundle id '{id}', expected {EXPECTED_BUNDLE_ID}"
         ));
     }
     Ok(())
@@ -265,12 +322,27 @@ pub fn discard(dir: &Path) {
     }
 }
 
-/// Label of the instance this state file drives, if any.
+/// Label of the instance this state file's daemon is connected to, if any.
+/// Matched on the CDP port: a record can outlive its daemon, so its state file
+/// alone doesn't prove what the current daemon drives.
+pub fn driven_label(st: &state::DaemonState) -> Option<String> {
+    let port = crate::browser_owner::cdp_port_of(&st.browser_url)?;
+    sweep_and_list()
+        .into_iter()
+        .find(|i| i.record.cdp_port == port)
+        .map(|i| i.record.label)
+}
+
+/// Label `restart` should go back to: what the daemon drives, or, once it has
+/// exited, the newest instance it left open.
 pub fn label_for_state(cfg: &Config) -> Option<String> {
+    if let Some(st) = state::read_state(cfg) {
+        return driven_label(&st);
+    }
     let want = crate::browser_owner::normalize(&cfg.state_file);
     sweep_and_list()
         .into_iter()
-        .find(|i| crate::browser_owner::normalize(&i.record.state_file) == want)
+        .rfind(|i| crate::browser_owner::normalize(&i.record.state_file) == want)
         .map(|i| i.record.label)
 }
 
@@ -414,12 +486,22 @@ fn remove_with_retry(dir: &Path) -> Result<()> {
     Err(last.unwrap_or_else(|| anyhow!("could not remove {}", dir.display())))
 }
 
-/// Close every instance driven by this state file (called by `ghax detach`).
+/// Close every instance driven by this state file (called by `ghax detach`),
+/// including ones whose daemon already exited. One that another live daemon
+/// drives now is left open.
 pub fn close_for_state(cfg: &Config) -> Vec<String> {
     let want = crate::browser_owner::normalize(&cfg.state_file);
     let mut closed = Vec::new();
     for inst in sweep_and_list() {
         if crate::browser_owner::normalize(&inst.record.state_file) == want {
+            if let Some(owner) = crate::browser_owner::other_owner(cfg, inst.record.cdp_port) {
+                eprintln!(
+                    "ghax: ephemeral '{0}' left open: {1} drives it now. 'ghax ephemeral close {0}' closes it.",
+                    inst.record.label,
+                    owner.describe()
+                );
+                continue;
+            }
             match close(&inst) {
                 Ok(()) => closed.push(inst.record.label.clone()),
                 Err(e) => eprintln!("ghax: ephemeral '{}': {e}", inst.record.label),
@@ -518,13 +600,10 @@ fn stop_daemon_for(inst: &Instance) {
             .unwrap_or_default(),
         state_file: inst.record.state_file.clone(),
     };
-    if let Some(st) = state::read_state(&cfg) {
-        let ours = st
-            .browser_url
-            .contains(&format!(":{}/", inst.record.cdp_port));
-        if ours {
-            let _ = crate::attach::cmd_detach(&cfg);
-        }
+    if let Some(st) = state::read_state(&cfg)
+        && crate::browser_owner::cdp_port_of(&st.browser_url) == Some(inst.record.cdp_port)
+    {
+        let _ = crate::attach::cmd_detach(&cfg);
     }
 }
 
@@ -550,6 +629,37 @@ mod tests {
         assert!(check_bundle_id("com.microsoft.edgemac").is_err());
         assert!(check_bundle_id("com.google.Chrome").is_err());
         assert!(check_bundle_id("").is_err());
+    }
+
+    #[test]
+    fn arch_check_wants_a_native_slice() {
+        let be = |w: &[u32]| w.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
+        let universal = be(&[
+            0xcafe_babe,
+            2,
+            CPU_X86_64,
+            3,
+            0x4000,
+            9,
+            14,
+            CPU_ARM64,
+            0,
+            0x14000,
+            9,
+            14,
+        ]);
+        assert_eq!(macho_cpus(&universal), vec![CPU_X86_64, CPU_ARM64]);
+        let mut thin = vec![0xcf, 0xfa, 0xed, 0xfe];
+        thin.extend(CPU_X86_64.to_le_bytes());
+        assert_eq!(macho_cpus(&thin), vec![CPU_X86_64]);
+        assert!(macho_cpus(b"#!/bin/sh\n").is_empty());
+        assert!(macho_cpus(&[0xca, 0xfe]).is_empty());
+
+        let f = std::env::temp_dir().join(format!("ghax-arch-{}", rand_suffix()));
+        std::fs::write(&f, &thin).unwrap();
+        assert!(check_arch(&f, CPU_X86_64).is_ok());
+        assert!(check_arch(&f, CPU_ARM64).is_err());
+        let _ = std::fs::remove_file(&f);
     }
 
     #[cfg(unix)]

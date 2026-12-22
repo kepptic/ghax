@@ -131,7 +131,7 @@ pub fn normalize(p: &Path) -> PathBuf {
 
 /// Port from a state file's browser_url (`ws://127.0.0.1:9222/devtools/...`
 /// or `http://127.0.0.1:9222`). Bridge URLs return None.
-fn cdp_port_of(browser_url: &str) -> Option<u16> {
+pub fn cdp_port_of(browser_url: &str) -> Option<u16> {
     let rest = browser_url
         .strip_prefix("ws://")
         .or_else(|| browser_url.strip_prefix("http://"))?;
