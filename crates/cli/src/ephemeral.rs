@@ -303,6 +303,33 @@ pub fn port_serves_dir(port: u16, dir: &Path) -> bool {
     )
 }
 
+/// Strict: true only when the listener on `port` provably is Edge Beta. Over
+/// CDP it is indistinguishable from stable Edge.
+pub fn port_runs_beta(port: u16) -> bool {
+    crate::browser_owner::command_for_port(port).is_some_and(|c| {
+        c.trim_end() == EDGE_BETA_BIN || c.starts_with(&format!("{EDGE_BETA_BIN} "))
+    })
+}
+
+/// Is `p` (existing or not) inside the folder whose contents get swept?
+pub fn in_root(p: &Path) -> bool {
+    root().is_ok_and(|r| path_is_under(p, &r))
+}
+
+fn path_is_under(p: &Path, root: &Path) -> bool {
+    let resolve = |p: &Path| {
+        let p = std::path::absolute(crate::browser_owner::normalize(p)).unwrap_or_default();
+        // Resolve symlinks through the part that exists, keep the rest.
+        p.ancestors()
+            .find_map(|a| {
+                let real = std::fs::canonicalize(a).ok()?;
+                Some(real.join(p.strip_prefix(a).ok()?))
+            })
+            .unwrap_or(p.clone())
+    };
+    resolve(p).starts_with(resolve(root))
+}
+
 /// Undo a launch that failed part-way: stop any browser on this profile
 /// (pid from its SingletonLock, re-verified), then delete the folder.
 pub fn discard(dir: &Path) {
@@ -500,6 +527,8 @@ pub fn close_for_state(cfg: &Config) -> Vec<String> {
                     inst.record.label,
                     owner.describe()
                 );
+                // Hand it over, or no later detach would ever close it.
+                adopt(&inst.dir, &owner.state_file);
                 continue;
             }
             match close(&inst) {
@@ -603,7 +632,8 @@ fn stop_daemon_for(inst: &Instance) {
     if let Some(st) = state::read_state(&cfg)
         && crate::browser_owner::cdp_port_of(&st.browser_url) == Some(inst.record.cdp_port)
     {
-        let _ = crate::attach::cmd_detach(&cfg);
+        // Not `cmd_detach`: that closes every label left on this state file.
+        let _ = crate::attach::detach_impl(&cfg, false);
     }
 }
 
@@ -629,6 +659,18 @@ mod tests {
         assert!(check_bundle_id("com.microsoft.edgemac").is_err());
         assert!(check_bundle_id("com.google.Chrome").is_err());
         assert!(check_bundle_id("").is_err());
+    }
+
+    #[test]
+    fn paths_under_the_swept_root() {
+        let base = std::env::temp_dir().join(format!("ghax-under-{}", rand_suffix()));
+        let root = base.join("ephemeral");
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(path_is_under(&root.join("new"), &root));
+        assert!(path_is_under(&root, &root));
+        assert!(!path_is_under(&base.join("kept"), &root));
+        assert!(!path_is_under(&base.join("ephemeral-kept"), &root));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

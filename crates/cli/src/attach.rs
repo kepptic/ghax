@@ -407,6 +407,11 @@ fn profile_dir_for(kind: &BrowserKind) -> PathBuf {
         .join(format!("{}-profile", kind.as_str()))
 }
 
+/// Default kept profile for `--browser edge-beta`.
+fn beta_profile_dir() -> PathBuf {
+    profile_dir_for(&BrowserKind::Edge).with_file_name("edge-beta-profile")
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Launch instructions — mirrors `launchInstructions` in browser-launch.ts
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1390,6 +1395,14 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
         );
         return Ok(EXIT_NOT_ATTACHED);
     }
+    if let Some(d) = parsed.flags.get("data-dir").and_then(|v| v.as_str())
+        && crate::ephemeral::in_root(Path::new(d))
+    {
+        eprintln!(
+            "--data-dir {d} is inside ~/.ghax/ephemeral, where profiles are deleted. Pick another folder."
+        );
+        return Ok(EXIT_NOT_ATTACHED);
+    }
     let headless = matches!(
         parsed.flags.get("headless"),
         Some(serde_json::Value::Bool(true))
@@ -1431,6 +1444,40 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
                 == Some(true);
 
             if alive {
+                // A profile the caller wants kept must not end up being the
+                // throwaway browser this state file already drives.
+                let cdp = crate::browser_owner::cdp_port_of(&existing.browser_url);
+                let wants_kept = ephemeral_label.is_none()
+                    && (want_beta
+                        || ["data-dir", "load-extension", "extension"]
+                            .iter()
+                            .any(|f| parsed.flags.contains_key(*f)));
+                if wants_kept && let Some(l) = crate::ephemeral::driven_label(&existing) {
+                    eprintln!(
+                        "refusing to attach: this state file drives ephemeral '{l}', whose profile is deleted on detach.\n  Use a separate GHAX_STATE_FILE, or run 'ghax detach' first."
+                    );
+                    return Ok(EXIT_NOT_ATTACHED);
+                }
+                if want_beta {
+                    let dir = parsed
+                        .flags
+                        .get("data-dir")
+                        .and_then(|v| v.as_str())
+                        .map(PathBuf::from)
+                        .or_else(|| launch.then(beta_profile_dir));
+                    let same = cdp.is_some_and(|p| {
+                        crate::ephemeral::port_runs_beta(p)
+                            && explicit_port.is_none_or(|e| e == p)
+                            && dir.is_none_or(|d| crate::ephemeral::port_serves_dir(p, &d))
+                    });
+                    if !same {
+                        eprintln!(
+                            "refusing to attach: this state file already drives a different browser ({}).\n  Use a separate GHAX_STATE_FILE, or run 'ghax detach' first.",
+                            existing.browser_kind
+                        );
+                        return Ok(EXIT_NOT_ATTACHED);
+                    }
+                }
                 // Saying "already attached" to a different label would leave
                 // the caller working in the wrong account.
                 if let Some(want) = ephemeral_label.as_deref() {
@@ -1671,9 +1718,7 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
             Some(label) => Some(crate::ephemeral::create_dir(label)?),
             // Never share stable Edge's default scratch profile: Beta is newer
             // and upgrades the files it opens.
-            None if want_beta && data_dir_opt.is_none() => {
-                Some(profile_dir_for(&BrowserKind::Edge).with_file_name("edge-beta-profile"))
-            }
+            None if want_beta && data_dir_opt.is_none() => Some(beta_profile_dir()),
             None => data_dir_opt.clone(),
         };
 
@@ -1747,6 +1792,21 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
         // Ownership guard (TASK-021): refuse a browser another live daemon
         // drives, or one whose profile isn't the --data-dir asked for.
         let found = crate::browser_owner::user_data_dir_for_port(ep.port);
+        if want_beta {
+            let throwaway = matches!(&found, Some(Some(d)) if crate::ephemeral::in_root(d));
+            if throwaway || !crate::ephemeral::port_runs_beta(ep.port) {
+                eprintln!(
+                    "refusing to attach: :{} is {}, not Edge Beta on a kept profile",
+                    ep.port,
+                    if throwaway {
+                        "a throwaway --ephemeral browser"
+                    } else {
+                        "another browser"
+                    }
+                );
+                return Ok(EXIT_NOT_ATTACHED);
+            }
+        }
         if !takeover {
             if let Some(owner) = crate::browser_owner::other_owner(cfg, ep.port) {
                 eprintln!(
@@ -2247,7 +2307,7 @@ pub fn cmd_detach(cfg: &Config) -> Result<i32> {
     detach_impl(cfg, true)
 }
 
-fn detach_impl(cfg: &Config, close_ephemeral: bool) -> Result<i32> {
+pub(crate) fn detach_impl(cfg: &Config, close_ephemeral: bool) -> Result<i32> {
     let close_eph = |cfg: &Config| {
         if close_ephemeral {
             report_ephemeral_closed(crate::ephemeral::close_for_state(cfg));
@@ -2346,29 +2406,53 @@ fn print_registered_daemons_hint() {
 /// Restart keeps an ephemeral browser (and its sign-ins): only the daemon is
 /// replaced, and the new one reattaches to the same label.
 pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
-    let label = crate::ephemeral::label_for_state(cfg);
-    // Refuse before detaching, or the browser is left with no daemon.
-    if label.is_some()
-        && ["data-dir", "load-extension", "extension"]
-            .iter()
-            .any(|f| parsed.flags.contains_key(*f))
+    // Everything that can refuse runs before the detach: a refusal after it
+    // would leave the browser with no daemon.
+    let has = |f: &str| parsed.flags.contains_key(f);
+    let flag = |f: &str| parsed.flags.get(f).and_then(|v| v.as_str());
+    let mut p = parsed.clone();
+    if let Some(label) = crate::ephemeral::label_for_state(cfg) {
+        if ["data-dir", "load-extension", "extension"]
+            .into_iter()
+            .any(has)
+            || flag("browser") == Some("edge-beta")
+            || flag("ephemeral").is_some_and(|l| l != label)
+        {
+            eprintln!(
+                "this daemon drives ephemeral '{label}'; restart it without --data-dir, --load-extension, --extension, --browser edge-beta or another label"
+            );
+            return Ok(EXIT_NOT_ATTACHED);
+        }
+        crate::ephemeral::verify_binary()?;
+        p.flags
+            .insert("ephemeral".to_string(), serde_json::Value::String(label));
+        p.flags.remove("launch");
+    } else if !["port", "launch", "data-dir", "extension", "ephemeral"]
+        .into_iter()
+        .any(has)
     {
-        eprintln!(
-            "this daemon drives an --ephemeral browser; restart it without --data-dir, --load-extension or --extension"
-        );
-        return Ok(EXIT_NOT_ATTACHED);
+        // Go back to the same browser. A port scan could pick another one.
+        let port = state::read_state(cfg)
+            .and_then(|st| crate::browser_owner::cdp_port_of(&st.browser_url))
+            .filter(|port| probe_cdp(*port).is_some());
+        if flag("browser") == Some("edge-beta")
+            && !port.is_some_and(crate::ephemeral::port_runs_beta)
+        {
+            eprintln!("this daemon doesn't drive Edge Beta; add --launch or --port <n>");
+            return Ok(EXIT_NOT_ATTACHED);
+        }
+        // A different --browser keeps the scan: the caller wants another one.
+        if let Some(port) = port
+            && (!has("browser") || flag("browser") == Some("edge-beta"))
+        {
+            p.flags.insert(
+                "port".to_string(),
+                serde_json::Value::String(port.to_string()),
+            );
+        }
     }
     detach_impl(cfg, false)?;
-    match label {
-        Some(l) if !parsed.flags.contains_key("ephemeral") => {
-            let mut p = parsed.clone();
-            p.flags
-                .insert("ephemeral".to_string(), serde_json::Value::String(l));
-            p.flags.remove("launch");
-            cmd_attach(&p, cfg)
-        }
-        _ => cmd_attach(parsed, cfg),
-    }
+    cmd_attach(&p, cfg)
 }
 
 // Reuse the kill shim from state.rs (already compiled in the same crate).

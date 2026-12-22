@@ -23,6 +23,11 @@ pub fn port_is_bindable(port: u16) -> bool {
 /// `Some(None)` = found the process, it has no --user-data-dir (default
 /// profile). `None` = couldn't tell.
 pub fn user_data_dir_for_port(port: u16) -> Option<Option<PathBuf>> {
+    command_for_port(port).map(|c| parse_user_data_dir(&c))
+}
+
+/// Command line of the process listening on `port`; `None` = couldn't tell.
+pub fn command_for_port(port: u16) -> Option<String> {
     let pid = listener_pid(port)?;
     let out = std::process::Command::new("ps")
         .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
@@ -31,7 +36,7 @@ pub fn user_data_dir_for_port(port: u16) -> Option<Option<PathBuf>> {
     if !out.status.success() {
         return None;
     }
-    Some(parse_user_data_dir(&String::from_utf8_lossy(&out.stdout)))
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn first_pid(args: &[&str]) -> Option<u32> {
