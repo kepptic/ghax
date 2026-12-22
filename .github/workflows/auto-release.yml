@@ -72,9 +72,15 @@ jobs:
     # unset for workflow_dispatch/workflow_call, so this condition is
     # written to fall through (proceed) for those trigger types rather
     # than evaluate the unset fields as failure.
+    # head_branch alone is not enough: a pull request from a fork's own
+    # `main` branch also reports head_branch 'main', and its ci run skips
+    # the main-only mac-gate job.
     if: >-
       github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.event != 'pull_request' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     env:
       BUMP: ${{ inputs.bump || 'auto' }}
       # Empty (not 'v'/'require') when the caller didn't pass an explicit
@@ -88,15 +94,28 @@ jobs:
       VERSION_FILES: ${{ inputs['version-files'] || '' }}
       RELEASE_WORKFLOW: ${{ inputs['release-workflow'] || 'release.yml' }}
     steps:
-      # workflow_run's own head_sha can already be behind main by the time
-      # this job starts (another push landed); always release off main's
-      # current tip, not a possibly-stale event payload.
+      # Always check out main's current tip. If another push landed after the
+      # ci run that triggered this job, the next step stops: that tip has not
+      # passed ci yet, and its own ci run will trigger its own release.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           fetch-tags: true
           ref: ${{ github.event_name == 'workflow_run' && 'main' || '' }}
+
+      - name: Check main is still the commit ci passed
+        id: tip
+        env:
+          CI_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+        run: |
+          TIP="$(git rev-parse HEAD)"
+          if [ -n "$CI_SHA" ] && [ "$CI_SHA" != "$TIP" ]; then
+            echo "main moved from $CI_SHA to $TIP; the newer commit's ci run will release it."
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
 
       # Cross-repo adoption: when this workflow runs via `uses:` from
       # another repo, scripts/bump-version.sh isn't in that repo's tree.
@@ -126,6 +145,7 @@ jobs:
 
       - name: Run bump-version
         id: bump
+        if: steps.tip.outputs.current == 'true'
         run: |
           SCRIPT="scripts/bump-version.sh"
           [ -f "$SCRIPT" ] || SCRIPT=".ghax-release-tools/scripts/bump-version.sh"
@@ -180,11 +200,17 @@ jobs:
 
       - name: Summary (nothing to release)
         if: steps.bump.outputs.release != 'true'
+        env:
+          CURRENT: ${{ steps.tip.outputs.current }}
         run: |
           {
             echo "### auto-release"
             echo ""
-            echo "Nothing release-worthy since the last tag — no version was cut."
+            if [ "$CURRENT" = true ]; then
+              echo "Nothing release-worthy since the last tag — no version was cut."
+            else
+              echo "main moved past the commit ci passed — the newer commit's ci run decides."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Push commit and tag
