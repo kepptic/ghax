@@ -5,6 +5,10 @@ All notable changes to ghax are tracked here.
 Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+_No changes yet._
+
+## [0.24.0] - 2026-12-22
 ### Added
 
 - `ghax attach --launch --browser edge-beta [--data-dir <dir>]` (macOS) runs Microsoft Edge Beta on a profile that is kept, for sign-ins that must outlive `ghax detach`. Default profile: `~/.ghax/edge-beta-profile`. Same signature and architecture checks as `--ephemeral`.
@@ -2056,7 +2060,8 @@ triples (macOS x64/ARM, Linux x64/ARM, Windows x64).
 - `--json` flag on every command for machine-readable output.
 - `bun build --compile` single-binary CLI + Node ESM daemon bundle.
 
-[Unreleased]: https://github.com/kepptic/ghax/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/kepptic/ghax/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/kepptic/ghax/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/kepptic/ghax/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/kepptic/ghax/compare/v0.21.3...v0.22.0
 [0.21.3]: https://github.com/kepptic/ghax/compare/v0.21.2...v0.21.3
