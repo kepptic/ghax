@@ -90,9 +90,10 @@ starts() {
 }
 
 part_mac() {
-  local rc=0 bin="$LOGS/ghax" src
+  local rc=0 bin="$LOGS/ghax" host dir
   # Runs on the build host. A Rust version bump installs the new toolchain by
   # itself but not its second target, hence `target add`.
+  # shellcheck disable=SC2016  # $CARGO_TARGET_DIR expands on the build host
   bq run --class apple -- sh -c '
     set -e
     rustup target add aarch64-apple-darwin x86_64-apple-darwin
@@ -100,6 +101,7 @@ part_mac() {
     cargo build --release -p ghax --target x86_64-apple-darwin
     "$CARGO_TARGET_DIR/x86_64-apple-darwin/release/ghax" --help >/dev/null
     "$CARGO_TARGET_DIR/x86_64-apple-darwin/release/ghax" --version
+    echo "mac-gate-dir=$CARGO_TARGET_DIR"
   ' >"$LOGS/bq-mac" 2>&1 || rc=$?
   cat "$LOGS/bq-mac"
   if [ "$rc" = 75 ]; then
@@ -109,10 +111,11 @@ part_mac() {
   elif [ "$rc" != 0 ]; then
     return 1
   else
-    # "bq: cargo target dir: <host>:<dir> (kept with ...)"
-    src="$(sed -n 's/^bq: cargo target dir: \([^ ]*\) .*/\1/p' "$LOGS/bq-mac" | tail -1)"
-    [ -n "$src" ] || { echo "bq printed no target dir"; return 1; }
-    scp -q -o BatchMode=yes "$src/aarch64-apple-darwin/release/ghax" "$bin" || return 1
+    # bq ends with "bq: run <id> (<host>) exited 0".
+    host="$(sed -n 's/^bq: run [^ ]* (\([^)]*\)) exited 0$/\1/p' "$LOGS/bq-mac" | tail -1)"
+    dir="$(sed -n 's/^mac-gate-dir=//p' "$LOGS/bq-mac" | tail -1)"
+    [ -n "$host" ] && [ -n "$dir" ] || { echo "could not read the build host or folder from bq"; return 1; }
+    scp -q -o BatchMode=yes "$host:$dir/aarch64-apple-darwin/release/ghax" "$bin" || return 1
   fi
   starts "$bin" || return 1
   npm run -s build || return 1
