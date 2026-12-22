@@ -121,6 +121,10 @@ from Edge, so links you open from other apps keep going to your default
 browser and never land in a throwaway window. Persistent `--data-dir`
 profiles are unchanged.
 
+Use one `GHAX_STATE_FILE` per label. To keep a sign-in, don't use
+`--ephemeral`: `ghax attach --launch --browser edge-beta --data-dir <dir>`
+runs the same Edge Beta on a profile ghax never deletes.
+
 Or launch manually:
 
 ```bash

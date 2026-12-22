@@ -4,8 +4,8 @@
 #   2. closing an instance deletes its profile folder
 #   3. a link opened from another app (LaunchServices `open`) never lands in
 #      an ephemeral instance
-# Uses --headless so nothing takes focus. Check 3 opens one probe tab in the
-# system default browser and closes it again only when that browser is Edge.
+# Uses --headless so nothing takes focus. The link probe in check 3 opens a tab
+# in the user's real default browser, so it only runs with GHAX_SMOKE_LINK=1.
 set -euo pipefail
 
 GHAX="${GHAX_BIN:-ghax}"
@@ -51,21 +51,47 @@ case "$again" in *refusing*|*reusing*) ok "open label is reused, not relaunched"
 GHAX_STATE_FILE="$A" "$GHAX" restart >/dev/null 2>&1 || true
 kept="$(GHAX_STATE_FILE="$A" "$GHAX" eval 'document.cookie' 2>/dev/null || true)"
 [ -d "$DA" ] && case "$kept" in *only-a*) true ;; *) false ;; esac && ok "restart keeps the browser and its cookie" || bad "restart lost label a (cookie: '$kept')"
-GHAX_STATE_FILE="$A" "$GHAX" detach >/dev/null
-[ ! -e "$DA" ] && ok "detach deleted label a's folder" || bad "folder left: $DA"
+# another label on an attached state file is refused, not silently ignored
+rc=0
+GHAX_STATE_FILE="$A" "$GHAX" attach --ephemeral ACME01-smoke-other --headless >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] && [ -z "$(dir_of ACME01-smoke-other)" ] && ok "second label on one state file is refused" || bad "second label: exit $rc"
+rc=0
+GHAX_STATE_FILE="$A" "$GHAX" attach --ephemeral ACME01-smoke-a --headless >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 0 ] && ok "same label on its own state file is accepted" || bad "same label: exit $rc"
+# a daemon that cannot start must not cost the open browser its sign-ins
+echo 'process.exit(1)' >"$TMP/broken.mjs"
+rc=0
+GHAX_DAEMON_BUNDLE="$TMP/broken.mjs" GHAX_STATE_FILE="$A" "$GHAX" restart >/dev/null 2>&1 || rc=$?
+GHAX_STATE_FILE="$A" "$GHAX" attach --ephemeral ACME01-smoke-a --headless >/dev/null 2>&1 || true
+kept="$(GHAX_STATE_FILE="$A" "$GHAX" eval 'document.cookie' 2>/dev/null || true)"
+[ "$rc" -ne 0 ] && [ -d "$DA" ] && case "$kept" in *only-a*) true ;; *) false ;; esac && ok "failed restart keeps the browser and its cookie" || bad "failed restart: exit $rc, cookie '$kept'"
+# the idle exit runs the same shutdown as POST /shutdown: state file gone, browser open
+port="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["port"])' "$A")"
+curl -s -m 5 -X POST "http://127.0.0.1:$port/shutdown" >/dev/null || true
+for _ in $(seq 50); do [ -e "$A" ] || break; sleep 0.1; done
+[ ! -e "$A" ] && [ -d "$DA" ] && ok "daemon exit leaves the browser open" || bad "daemon exit setup"
+GHAX_STATE_FILE="$A" "$GHAX" detach >/dev/null 2>&1
+[ ! -e "$DA" ] && ok "detach after the daemon exited deleted label a's folder" || bad "folder left: $DA"
+pid_b="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["pid"])' "$B")"
 "$GHAX" ephemeral close ACME01-smoke-b >/dev/null
+for _ in $(seq 30); do kill -0 "$pid_b" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$pid_b" 2>/dev/null && bad "label b's daemon still runs" || ok "label b's daemon is gone after ephemeral close"
 [ ! -e "$DB" ] && ok "ephemeral close deleted label b's folder" || bad "folder left: $DB"
 
 # 3. LaunchServices link never lands in an ephemeral instance
 GHAX_STATE_FILE="$A" "$GHAX" attach --ephemeral ACME01-smoke-link --headless >/dev/null
 TOKEN="ghaxlink$RANDOM$RANDOM"
-open -g "$URL?$TOKEN"
-sleep 3
-tabs="$(GHAX_STATE_FILE="$A" "$GHAX" tabs --json)"
-case "$tabs" in *"$TOKEN"*) bad "link landed in the ephemeral instance" ;; *) ok "link from another app stayed out of the ephemeral instance" ;; esac
+if [ "${GHAX_SMOKE_LINK:-}" = 1 ]; then
+  open -g "$URL?$TOKEN"
+  sleep 3
+  tabs="$(GHAX_STATE_FILE="$A" "$GHAX" tabs --json)"
+  case "$tabs" in *"$TOKEN"*) bad "link landed in the ephemeral instance" ;; *) ok "link from another app stayed out of the ephemeral instance" ;; esac
+else
+  echo "SKIP link probe (opens a tab in your default browser; set GHAX_SMOKE_LINK=1)"
+fi
 handler="$(osascript -l JavaScript -e 'ObjC.import("AppKit");$.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("https://example.com")).path.js')"
 case "$handler" in *"Edge Beta"*) bad "Edge Beta is the https handler: $handler" ;; *) ok "https handler is not Edge Beta ($handler)" ;; esac
-if [ "$handler" = "/Applications/Microsoft Edge.app" ]; then
+if [ "${GHAX_SMOKE_LINK:-}" = 1 ] && [ "$handler" = "/Applications/Microsoft Edge.app" ]; then
   osascript -e "tell application \"Microsoft Edge\"
     repeat with w in windows
       repeat with i from (count of tabs of w) to 1 by -1
@@ -74,7 +100,65 @@ if [ "$handler" = "/Applications/Microsoft Edge.app" ]; then
     end repeat
   end tell" >/dev/null 2>&1 || echo "note: close the $TOKEN probe tab by hand"
 fi
+LINK="$(dir_of ACME01-smoke-link)"
+# a request for a kept profile must not land on the throwaway browser
+rc=0
+GHAX_STATE_FILE="$A" "$GHAX" attach --launch --browser edge-beta --data-dir "$TMP/never" --headless >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] && [ ! -e "$TMP/never" ] && ok "edge-beta is refused on a throwaway browser" || bad "edge-beta on throwaway: exit $rc"
+rc=0
+GHAX_STATE_FILE="$A" "$GHAX" attach --launch --data-dir "$LINK" --headless >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] && ok "--data-dir inside the swept folder is refused" || bad "--data-dir in ephemeral root: exit $rc"
+# shared with --takeover: the first detach leaves it open, the last closes it
+GHAX_STATE_FILE="$TMP/c.json" "$GHAX" attach --ephemeral ACME01-smoke-link --takeover --headless >/dev/null 2>&1 || true
+[ -e "$TMP/c.json" ] || bad "takeover attach failed"
+# a shared daemon can restart without repeating --takeover
+GHAX_STATE_FILE="$TMP/c.json" "$GHAX" restart >/dev/null 2>&1 && ok "a shared browser survives restart" || bad "restart of a shared browser failed"
+GHAX_STATE_FILE="$TMP/c.json" "$GHAX" detach >/dev/null 2>&1
+[ -d "$LINK" ] && ok "a shared browser stays open while another daemon drives it" || bad "shared browser deleted early"
+# again, but the second daemon dies first: the first detach must still close it
+GHAX_STATE_FILE="$TMP/c.json" "$GHAX" attach --ephemeral ACME01-smoke-link --takeover --headless >/dev/null 2>&1 || true
+port="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["port"])' "$TMP/c.json")"
+curl -s -m 5 -X POST "http://127.0.0.1:$port/shutdown" >/dev/null || true
+for _ in $(seq 50); do [ -e "$TMP/c.json" ] || break; sleep 0.1; done
+# a stale state file whose port now belongs to another browser: never adopt it
+python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));d["pid"]=999999;d["browserUrl"]=d["browserUrl"].rsplit("/",1)[0]+"/other-browser";json.dump(d,open(sys.argv[2],"w"))' "$A" "$TMP/stale.json"
+rc=0
+GHAX_STATE_FILE="$TMP/stale.json" "$GHAX" restart >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] && ok "restart refuses a different browser on its old port" || bad "stale restart: exit $rc"
+rc=0
+GHAX_STATE_FILE="$TMP/none.json" "$GHAX" restart >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] && ok "restart with nothing attached is refused" || bad "empty restart: exit $rc"
 GHAX_STATE_FILE="$A" "$GHAX" detach >/dev/null
+[ -n "$LINK" ] && [ ! -e "$LINK" ] && ok "the last detach deleted the shared folder" || bad "folder left: $LINK"
+
+# 4. a kept Edge Beta profile survives detach with its cookie
+K="$TMP/kept-profile"
+export GHAX_STATE_FILE="$TMP/k.json"
+kept_attach() { "$GHAX" attach --launch --browser edge-beta --data-dir "$K" --headless >/dev/null 2>&1; }
+kept_quit() {
+  local pid
+  pid="$(ps -axww -o pid=,command= | grep -F -- "--user-data-dir=$K " | grep -v -- '--type=\|grep' | awk '{print $1}')"
+  [ "$(echo "$pid" | wc -w)" -eq 1 ] || return 0
+  kill "$pid"
+  for _ in $(seq 60); do kill -0 "$pid" 2>/dev/null || return 0; sleep 0.1; done
+}
+kept_attach || true
+ps -axww -o command= | grep -F -- "--user-data-dir=$K " | grep -v -- '--type=\|grep' | grep -q '^/Applications/Microsoft Edge Beta.app/' && ok "edge-beta runs the Beta app on the kept profile" || bad "kept profile is not on Edge Beta"
+"$GHAX" goto "$URL" >/dev/null || true
+"$GHAX" eval 'document.cookie="ghaxkeep=yes; path=/; max-age=600"' >/dev/null || true
+before="$("$GHAX" eval 'document.cookie' 2>/dev/null || true)"
+"$GHAX" restart >/dev/null 2>&1 || true
+after="$("$GHAX" eval 'document.cookie' 2>/dev/null || true)"
+case "$before|$after" in *ghaxkeep=yes*"|"*ghaxkeep=yes*) ok "restart goes back to the same browser" ;; *) bad "restart: '$before' then '$after'" ;; esac
+"$GHAX" detach >/dev/null
+[ -d "$K" ] && ok "detach keeps a --data-dir profile" || bad "kept profile deleted"
+kept_quit
+kept_attach || true
+"$GHAX" goto "$URL" >/dev/null || true
+case "$("$GHAX" eval 'document.cookie' 2>/dev/null || true)" in *ghaxkeep=yes*) ok "kept profile still has its cookie after a restart" ;; *) bad "kept profile lost its cookie" ;; esac
+"$GHAX" detach >/dev/null || true
+kept_quit
+unset GHAX_STATE_FILE
 
 echo "ephemeral smoke: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

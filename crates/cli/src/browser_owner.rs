@@ -23,6 +23,11 @@ pub fn port_is_bindable(port: u16) -> bool {
 /// `Some(None)` = found the process, it has no --user-data-dir (default
 /// profile). `None` = couldn't tell.
 pub fn user_data_dir_for_port(port: u16) -> Option<Option<PathBuf>> {
+    command_for_port(port).map(|c| parse_user_data_dir(&c))
+}
+
+/// Command line of the process listening on `port`; `None` = couldn't tell.
+pub fn command_for_port(port: u16) -> Option<String> {
     let pid = listener_pid(port)?;
     let out = std::process::Command::new("ps")
         .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
@@ -31,7 +36,7 @@ pub fn user_data_dir_for_port(port: u16) -> Option<Option<PathBuf>> {
     if !out.status.success() {
         return None;
     }
-    Some(parse_user_data_dir(&String::from_utf8_lossy(&out.stdout)))
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn first_pid(args: &[&str]) -> Option<u32> {
@@ -131,7 +136,7 @@ pub fn normalize(p: &Path) -> PathBuf {
 
 /// Port from a state file's browser_url (`ws://127.0.0.1:9222/devtools/...`
 /// or `http://127.0.0.1:9222`). Bridge URLs return None.
-fn cdp_port_of(browser_url: &str) -> Option<u16> {
+pub fn cdp_port_of(browser_url: &str) -> Option<u16> {
     let rest = browser_url
         .strip_prefix("ws://")
         .or_else(|| browser_url.strip_prefix("http://"))?;
@@ -142,9 +147,17 @@ fn cdp_port_of(browser_url: &str) -> Option<u16> {
 /// A live daemon other than ours (different state file) whose browser is on
 /// `cdp_port`.
 pub fn other_owner(cfg: &Config, cdp_port: u16) -> Option<RegistryEntry> {
-    let dir = state::registry_dir()?;
+    other_owners(cfg, cdp_port).into_iter().next()
+}
+
+/// All of them: `--takeover` lets several daemons share one browser.
+pub fn other_owners(cfg: &Config, cdp_port: u16) -> Vec<RegistryEntry> {
+    let Some(dir) = state::registry_dir() else {
+        return vec![];
+    };
     let mine = normalize(&cfg.state_file);
-    state::live_registered_daemons(&dir).into_iter().find(|e| {
+    let mut found = state::live_registered_daemons(&dir);
+    found.retain(|e| {
         if normalize(&e.state_file) == mine {
             return false;
         }
@@ -153,9 +166,11 @@ pub fn other_owner(cfg: &Config, cdp_port: u16) -> Option<RegistryEntry> {
             .and_then(|s| serde_json::from_str::<DaemonState>(&s).ok())
             .and_then(|st| cdp_port_of(&st.browser_url))
             == Some(cdp_port)
-            // A reused pid isn't a daemon: require /health on its port.
-            && daemon_answers(e.port)
-    })
+            // A reused pid isn't a daemon: require /health, or a daemon
+            // command line when it is only too busy to answer.
+            && (daemon_answers(e.port) || state::pid_is_ghax_daemon(e.pid))
+    });
+    found
 }
 
 /// Display form of a probed profile.

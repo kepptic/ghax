@@ -4,7 +4,7 @@
 pub const HELP: &str = r#"ghax — attach to your real Chrome/Edge via CDP and drive it.
 
 Connection:
-  attach [--port <n>] [--browser edge|chrome|chromium|brave|arc] [--launch]
+  attach [--port <n>] [--browser edge|edge-beta|chrome|chromium|brave|arc] [--launch]
   attach --extension [--control-active] [--browser <browser|label|profile|brand:profile>] [--pair[=code]]
                                   # drive your REAL session via the bridge ext;
                                   #   --pair requires a code typed into the popup
@@ -29,9 +29,14 @@ Connection:
          #   Tabs and windows of one label share cookies; labels share
          #   nothing. Label: the flag's value, else --name, else GHAX_AGENT,
          #   else 'scratch-<pid>'. An open label is reused. 'detach' closes
-         #   it and deletes the folder; 'restart' keeps it. Refuses a binary
-         #   that isn't Microsoft-signed Edge Beta. Not with --data-dir,
+         #   it and deletes the folder, also after the daemon's idle exit;
+         #   'restart' keeps it. One GHAX_STATE_FILE per label: a second label
+         #   on an attached one is refused (exit 2). Refuses a binary that
+         #   isn't a native, Microsoft-signed Edge Beta. Not with --data-dir,
          #   --load-extension or --extension.
+         # --browser edge-beta --launch [--data-dir <dir>] (macOS): Edge Beta
+         #   on a profile that is KEPT (default ~/.ghax/edge-beta-profile).
+         #   Use it for sign-ins that must outlive 'detach'.
          # --launch always starts a NEW browser; with no --port it picks the
          #   first free port from :9222 up, skips the bridge ports
          #   9223-9262 and never reuses a listener.
