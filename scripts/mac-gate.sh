@@ -55,10 +55,10 @@ verify() {
     --jq '.[] | select(.merged_at != null) | .head.sha')" \
     || die "could not list the pull requests for $head" 1
   for sha in $head $shas; do
-    other="$(gh api "repos/$REPO/git/commits/$sha" --jq .tree.sha)" || continue
+    other="$(gh api "repos/$REPO/git/commits/$sha" --jq .tree.sha)" || die "could not read commit $sha" 1
     [ "$other" = "$tree" ] || { echo "mac-gate: ${sha:0:7} has a different tree, skipped"; continue; }
     state="$(gh api "repos/$REPO/commits/$sha/status" \
-      --jq "[.statuses[] | select(.context == \"$CONTEXT\")][0].state // \"none\"")" || continue
+      --jq "[.statuses[] | select(.context == \"$CONTEXT\")][0].state // \"none\"")" || die "could not read the status of $sha" 1
     echo "mac-gate: ${sha:0:7} is $state"
     # HEAD comes first, so a failure on main's tip beats an older PR pass.
     case "$state" in
@@ -90,9 +90,21 @@ trap 'rm -rf "$LOGS"' EXIT
 # checks need the binary in there to close their browsers.
 stop_parts() {
   trap '' INT TERM
-  for pid in $PIDS; do kill -TERM -- "-$pid" 2>/dev/null || true; done
-  # shellcheck disable=SC2086
-  wait $PIDS 2>/dev/null || true
+  local pid i
+  for pid in $PIDS; do
+    kill -TERM -- "-$pid" 2>/dev/null || true
+    kill -CONT -- "-$pid" 2>/dev/null || true
+  done
+  # `wait` only covers each part's subshell. Its children (the live checks
+  # closing their browsers) can outlive it, so wait for the whole group.
+  for pid in $PIDS; do
+    i=0
+    while kill -0 -- "-$pid" 2>/dev/null; do
+      i=$((i + 1))
+      [ "$i" -le 60 ] || { echo "mac-gate: process group $pid is still running" >&2; break; }
+      sleep 0.5
+    done
+  done
   die "stopped, nothing recorded" 1
 }
 trap stop_parts INT TERM
@@ -174,11 +186,11 @@ for part in mac linux checks; do
     start=$SECONDS
     if "part_$part" >"$LOGS/$part" 2>&1; then r=pass; else r=FAIL; fi
     echo "$r $((SECONDS - start))s" >"$LOGS/$part.result"
-  ) &
+  ) </dev/null & # a background group that reads the terminal would be stopped
   PIDS="$PIDS $!"
 done
 # shellcheck disable=SC2086
-wait $PIDS
+wait $PIDS || true # a part that died has no result file, which counts as FAIL
 set +m
 
 failed=0
