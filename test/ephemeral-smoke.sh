@@ -111,8 +111,15 @@ GHAX_STATE_FILE="$A" "$GHAX" attach --launch --data-dir "$LINK" --headless >/dev
 # shared with --takeover: the first detach leaves it open, the last closes it
 GHAX_STATE_FILE="$TMP/c.json" "$GHAX" attach --ephemeral ACME01-smoke-link --takeover --headless >/dev/null 2>&1 || true
 [ -e "$TMP/c.json" ] || bad "takeover attach failed"
+# a shared daemon can restart without repeating --takeover
+GHAX_STATE_FILE="$TMP/c.json" "$GHAX" restart >/dev/null 2>&1 && ok "a shared browser survives restart" || bad "restart of a shared browser failed"
 GHAX_STATE_FILE="$TMP/c.json" "$GHAX" detach >/dev/null 2>&1
 [ -d "$LINK" ] && ok "a shared browser stays open while another daemon drives it" || bad "shared browser deleted early"
+# again, but the second daemon dies first: the first detach must still close it
+GHAX_STATE_FILE="$TMP/c.json" "$GHAX" attach --ephemeral ACME01-smoke-link --takeover --headless >/dev/null 2>&1 || true
+port="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["port"])' "$TMP/c.json")"
+curl -s -m 5 -X POST "http://127.0.0.1:$port/shutdown" >/dev/null || true
+for _ in $(seq 50); do [ -e "$TMP/c.json" ] || break; sleep 0.1; done
 GHAX_STATE_FILE="$A" "$GHAX" detach >/dev/null
 [ -n "$LINK" ] && [ ! -e "$LINK" ] && ok "the last detach deleted the shared folder" || bad "folder left: $LINK"
 

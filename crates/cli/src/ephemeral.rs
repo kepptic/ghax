@@ -36,6 +36,10 @@ pub struct Record {
     pub cdp_port: u16,
     /// State file of the daemon that drives it; `detach` on that file closes it.
     pub state_file: PathBuf,
+    /// Earlier drivers still attached when `--takeover` moved the record: if
+    /// the new driver's daemon dies first, their detach must still close it.
+    #[serde(default)]
+    pub shared_with: Vec<PathBuf>,
     pub created: u64,
 }
 
@@ -243,13 +247,23 @@ pub fn write_record(dir: &Path, rec: &Record) -> Result<()> {
 }
 
 /// Point the record at the daemon that now drives this instance.
-pub fn adopt(dir: &Path, state_file: &Path) {
+pub fn adopt(dir: &Path, cfg: &Config) {
     if let Some(mut rec) = read_record(dir)
-        && rec.state_file != state_file
+        && rec.state_file != cfg.state_file
     {
-        rec.state_file = state_file.to_path_buf();
+        let previous = std::mem::replace(&mut rec.state_file, cfg.state_file.clone());
+        rec.shared_with.retain(|s| !same_path(s, &cfg.state_file));
+        if crate::browser_owner::other_owner(cfg, rec.cdp_port)
+            .is_some_and(|o| same_path(&o.state_file, &previous))
+        {
+            rec.shared_with.push(previous);
+        }
         let _ = write_record(dir, &rec);
     }
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    crate::browser_owner::normalize(a) == crate::browser_owner::normalize(b)
 }
 
 fn read_record(dir: &Path) -> Option<Record> {
@@ -517,10 +531,15 @@ fn remove_with_retry(dir: &Path) -> Result<()> {
 /// including ones whose daemon already exited. One that another live daemon
 /// drives now is left open.
 pub fn close_for_state(cfg: &Config) -> Vec<String> {
-    let want = crate::browser_owner::normalize(&cfg.state_file);
     let mut closed = Vec::new();
     for inst in sweep_and_list() {
-        if crate::browser_owner::normalize(&inst.record.state_file) == want {
+        if same_path(&inst.record.state_file, &cfg.state_file)
+            || inst
+                .record
+                .shared_with
+                .iter()
+                .any(|s| same_path(s, &cfg.state_file))
+        {
             if let Some(owner) = crate::browser_owner::other_owner(cfg, inst.record.cdp_port) {
                 eprintln!(
                     "ghax: ephemeral '{0}' left open: {1} drives it now. 'ghax ephemeral close {0}' closes it.",
@@ -528,7 +547,11 @@ pub fn close_for_state(cfg: &Config) -> Vec<String> {
                     owner.describe()
                 );
                 // Hand it over, or no later detach would ever close it.
-                adopt(&inst.dir, &owner.state_file);
+                let mut rec = inst.record.clone();
+                rec.shared_with
+                    .retain(|s| !same_path(s, &cfg.state_file) && !same_path(s, &owner.state_file));
+                rec.state_file = owner.state_file;
+                let _ = write_record(&inst.dir, &rec);
                 continue;
             }
             match close(&inst) {

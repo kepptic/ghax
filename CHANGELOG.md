@@ -16,7 +16,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A daemon that fails to start during `ghax restart`, or while reattaching to an open label, no longer deletes that browser's profile. Only a browser launched by the failing call is cleaned up.
 - `ghax ephemeral close <label>` no longer risks closing another label left open on the same state file.
 - An `--ephemeral` browser shared with `--takeover` is handed to the remaining daemon when one detaches, so the last detach still closes it.
-- `ghax restart` with no target flags goes back to the same browser by port instead of scanning, and checks its flags before it detaches.
+- `ghax restart` with no target flags goes back to the same browser by port instead of scanning, and refuses before it detaches when it can't (browser gone, or a bridge daemon without `--extension`).
 - `--data-dir` inside `~/.ghax/ephemeral` is refused, since profiles there get deleted.
 - `--ephemeral` refuses an Edge Beta with no native build for this Mac, such as an Intel-only one on Apple silicon.
 
