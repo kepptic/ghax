@@ -77,12 +77,13 @@ export interface BridgeExtensionInfo {
  * CDP commands): attach the browser's current active tab, a specific tab, or
  * detach entirely. See the wire-protocol comment in extension/background.js.
  */
+// `resume: true` marks a target re-sent after a reconnect: nobody ran a command.
 export type ControlTarget =
-  | { action: 'control-active' }
+  | { action: 'control-active'; resume?: boolean }
   // `focus: true` raises the tab and its window; anything else drives it in
   // the background. `quiet` is the pre-v0.11 spelling, still sent so an
   // older extension (which focused unless `quiet`) stays in the background.
-  | { action: 'control-tab'; tabId: number; focus?: boolean; quiet?: boolean }
+  | { action: 'control-tab'; tabId: number; focus?: boolean; quiet?: boolean; resume?: boolean }
   | { action: 'list-tabs' }
   | { action: 'new-window'; url: string }
   | { action: 'new-tab'; url: string; windowId?: number }
@@ -1212,7 +1213,7 @@ export class Bridge extends EventEmitter {
   private async resumeSequence(session: PeerSession, wasInterrupted: boolean): Promise<void> {
     try {
       if (session.desiredControl && session.desiredControl.action !== 'stop') {
-        await this.sendControl(session.desiredControl, CONTROL_TIMEOUT_MS, { peer: session.instanceId });
+        await this.sendControl({ ...session.desiredControl, resume: true } as ControlTarget, CONTROL_TIMEOUT_MS, { peer: session.instanceId });
       }
       this.emit('resumed', wasInterrupted, session.instanceId);
       for (const w of session.resumeWaiters.splice(0)) w.resolve();
@@ -1585,8 +1586,8 @@ export class Bridge extends EventEmitter {
   private recordDesired(session: PeerSession | null, target: ControlTarget): void {
     let next: ControlTarget | null | undefined;
     if (target.action === 'stop') next = null;
-    else if (target.action === 'control-active') next = target;
-    else if (target.action === 'control-tab') next = { ...target, focus: false, quiet: true };
+    else if (target.action === 'control-active') next = { action: 'control-active' };
+    else if (target.action === 'control-tab') next = { action: 'control-tab', tabId: target.tabId, focus: false, quiet: true };
     if (next === undefined) return;
     if (session) session.desiredControl = next;
     else this.initialDesiredControl = next;

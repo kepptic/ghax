@@ -92,8 +92,13 @@ const RECONNECT_MAX_MS = 8000;
 const PING_INTERVAL_MS = 15000;
 /** ghax's own window for new-tab: small, but wide enough for a desktop layout. */
 const OWN_WINDOW_SIZE = { width: 1024, height: 700 };
-/** How long after a command a page's "Leave site?" counts as caused by it. */
+/**
+ * How long a page's "Leave site?" counts as caused by a command: long for one
+ * that replaces the page, short for one that only might (a click, an eval).
+ */
+const LEAVING_METHODS = new Set(['Page.navigate', 'Page.reload', 'Page.navigateToHistoryEntry']);
 const LEAVE_MS = 10_000;
+const MAY_LEAVE_MS = 1_000;
 const NAVIGATION_TIMEOUT_MS = 8000;
 /**
  * How long a command may keep retrying a transient attach refusal.
@@ -377,9 +382,11 @@ function holdExtension(ms) {
   }).catch(() => renewer.forget(EXTENSION_KEY));
 }
 
-/** End the extension's stream early, once no daemon is connected. */
+/**
+ * End the extension's stream now: the kill switch was set. NOT called when a
+ * socket drops, because that is when a starved bridge needs the stream most.
+ */
 function releaseExtension() {
-  if ([...connections.values()].some((c) => c.connected)) return;
   renewer.forget(EXTENSION_KEY);
   holdQueue = holdQueue
     .then(() => chrome.runtime.sendMessage({ ghaxHoldMs: 0 }))
@@ -388,12 +395,18 @@ function releaseExtension() {
 
 /**
  * What ghax opened: `windows` maps a window id to the daemon that opened it,
- * `tabs` lists tab ids. In storage.session, so it survives a worker respawn
+ * `tabs` lists tab ids, `gestured` the tabs whose stream needed a gesture, and
+ * `daemons` the ones that have been bound here. In storage.session, so it survives a worker respawn
  * and ends with the browser, like the ids themselves.
  */
 async function getOpened() {
   const { ghaxOpened } = await chrome.storage.session.get('ghaxOpened').catch(() => ({}));
-  return { windows: ghaxOpened?.windows ?? {}, tabs: ghaxOpened?.tabs ?? [] };
+  return {
+    windows: ghaxOpened?.windows ?? {},
+    tabs: ghaxOpened?.tabs ?? [],
+    gestured: ghaxOpened?.gestured ?? [],
+    daemons: ghaxOpened?.daemons ?? [],
+  };
 }
 
 let openedQueue = Promise.resolve();
@@ -421,14 +434,14 @@ async function ownWindowOf(daemonId) {
 }
 
 /**
- * Bring a tab to the front OF ITS OWN WINDOW when ghax opened that window. A
- * tab behind another one is hidden, and starved. Never raises the window, and
- * never touches a window the user opened.
+ * Bring a tab ghax opened to the front OF ITS OWN WINDOW, when this daemon
+ * opened that window. A tab behind another one is hidden, and starved. Never
+ * raises the window, and never touches a tab or window the user opened.
  */
-async function showInOwnWindow(tabId) {
+async function showInOwnWindow(tabId, daemonId) {
   const tab = await chrome.tabs.get(tabId);
-  const { windows } = await getOpened();
-  if (tab.active || windows[tab.windowId] === undefined) return;
+  const { windows, tabs } = await getOpened();
+  if (tab.active || !daemonId || windows[tab.windowId] !== daemonId || !tabs.includes(tabId)) return;
   await chrome.tabs.update(tabId, { active: true });
 }
 
@@ -634,10 +647,11 @@ class BridgeConnection {
     // reconnect (or a stale `open` from re-pinging) after a newer socket has
     // already taken over. See docs/design/plan/08-bridge-reliability.md §1b.
     this.socketGen = 0;
-    // See mayLeavePage(): the tab our stream used a gesture in, and until when
-    // its "Leave site?" prompt is answered for ghax.
-    this.gesturedTabId = null;
-    this.leavingUntil = 0;
+    // When the streams this connection's work asked for run out. Only a
+    // command moves it: a page that reloads itself gets what is left.
+    this.workUntil = 0;
+    // See mayLeavePage(): which tab's "Leave site?" is answered, until when.
+    this.leaving = null;
     // Disposition assigned by the daemon in `hello-ack` (or a later `role`).
     // 'bound'  — we drive the controlled tab.
     // 'parked' — socket stays OPEN and pinging, but we hold NO chrome.debugger
@@ -905,7 +919,6 @@ class BridgeConnection {
       }
       void setStatus();
       this.scheduleReconnect();
-      if (opened) releaseExtension();
     });
 
     // 'close' always fires after 'error' for the WHATWG WebSocket — no
@@ -933,9 +946,15 @@ class BridgeConnection {
    */
   async applyRole(role, sessionToken, daemonId) {
     const nextDaemonId = typeof daemonId === 'string' && daemonId ? daemonId : null;
-    // Being picked as the driver is the start of an agent's work. Not on every
-    // reconnect: an idle agent's flapping socket must not hold the stream.
-    if (role === 'bound' && nextDaemonId !== this.daemonId) holdExtension(WORK_HOLD_MS);
+    // Being picked as the driver is the start of an agent's work. Once per
+    // daemon: an idle agent's flapping socket must not hold the stream.
+    if (role === 'bound' && nextDaemonId) {
+      const { daemons } = await getOpened();
+      if (!daemons.includes(nextDaemonId)) {
+        holdExtension(WORK_HOLD_MS);
+        void changeOpened((o) => { o.daemons = [...o.daemons, nextDaemonId].slice(-50); });
+      }
+    }
     if (nextDaemonId !== this.daemonId) {
       // A DIFFERENT daemon now holds this port. Nothing detaches when a daemon
       // exits, so without this the tab (and its live debugger session) would be
@@ -1385,8 +1404,10 @@ class BridgeConnection {
       return;
     }
 
-    // From here on the daemon asked for something: ghax is working.
-    if (this.bridgeRole === 'bound') {
+    // A command means ghax is working. What the daemon re-sends by itself after
+    // a reconnect (the control target, the *.enable calls) does not.
+    if (this.bridgeRole === 'bound' && !msg.resume && !String(msg.method).endsWith('.enable')) {
+      this.workUntil = Date.now() + WORK_HOLD_MS;
       holdExtension(WORK_HOLD_MS);
       void this.holdPage();
     }
@@ -1404,7 +1425,7 @@ class BridgeConnection {
     let phase = 'attach';
     try {
       let result;
-      this.mayLeavePage();
+      this.mayLeavePage(msg.method);
       if (msg.method === 'Page.navigate') {
         phase = 'dispatch';
         result = await this.navigateControlledTab(msg.params ?? {});
@@ -1468,7 +1489,10 @@ class BridgeConnection {
         const owner = ownerOf(tabId);
         if (owner && owner !== this) throw conflictError(tabId, owner);
         const wasControlled = this.controlledTabId === tabId;
-        if (wasControlled) await this.stopControl();
+        if (wasControlled) {
+          await this.emptyGesturedTab(tabId);
+          await this.stopControl();
+        }
         // stopControl awaits: another connection may have claimed the tab meanwhile.
         const ownerNow = ownerOf(tabId);
         if (ownerNow && ownerNow !== this) throw conflictError(tabId, ownerNow);
@@ -1603,8 +1627,8 @@ class BridgeConnection {
         if (msg.focus === true) {
           const tab = await chrome.tabs.update(tabId, { active: true });
           if (typeof tab.windowId === 'number') await chrome.windows.update(tab.windowId, { focused: true });
-        } else {
-          await showInOwnWindow(tabId).catch(() => undefined);
+        } else if (!msg.resume) {
+          await showInOwnWindow(tabId, this.daemonId).catch(() => undefined);
         }
       } else {
         throw new Error(`unknown control action: ${msg.action}`);
@@ -1627,9 +1651,11 @@ class BridgeConnection {
   async holdPage(fresh = false) {
     const tabId = this.controlledTabId;
     if (tabId == null || !this.attached) return;
+    const ms = this.workUntil - Date.now();
+    if (ms <= 0) return;
     const key = `tab:${tabId}`;
     if (fresh) renewer.forget(key);
-    if (!renewer.due(key, WORK_HOLD_MS)) return;
+    if (!renewer.due(key, ms)) return;
     try {
       const { tabs } = await getOpened();
       if (!tabs.includes(tabId) || !(await holdAllowed())) return;
@@ -1639,14 +1665,16 @@ class BridgeConnection {
         { tabId }, 'Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: 'ghax-hold' },
       );
       const start = (userGesture) => chrome.debugger.sendCommand(
-        { tabId }, 'Runtime.evaluate', { contextId: executionContextId, expression: holdExpression(WORK_HOLD_MS), userGesture },
+        { tabId }, 'Runtime.evaluate', { contextId: executionContextId, expression: holdExpression(ms), userGesture },
       );
       // Autoplay rules leave the stream suspended on a page nobody has used, so
-      // the second try counts as a use. That also arms the page's "Leave site?"
-      // prompt; mayLeavePage() has it answered when ghax is what leaves.
+      // the second try counts as a use. The page can then do for a few seconds
+      // what a click allows (a pop-up), and its "Leave site?" prompt is armed;
+      // mayLeavePage() has that answered when ghax is what leaves. Recorded
+      // first, and in storage: the page stays armed if this worker is evicted.
       const first = await start(false);
       if (first?.result?.value === 'suspended') {
-        this.gesturedTabId = tabId;
+        await changeOpened((o) => { if (!o.gestured.includes(tabId)) o.gestured.push(tabId); });
         await start(true);
       }
     } catch {
@@ -1655,20 +1683,40 @@ class BridgeConnection {
   }
 
   /**
-   * A command can leave the controlled page: a goto, but also a click or an
-   * eval. Our own stream may have armed the page's "Leave site?" prompt
-   * (holdPage), so for a moment that prompt is accepted, as if it had never
-   * been armed. Someone closing the window later still gets asked.
+   * A command can leave the controlled page. Our own stream may have armed the
+   * page's "Leave site?" prompt (holdPage), so for a moment that tab's prompt is
+   * accepted, as if it had never been armed. Someone closing the window later
+   * still gets asked.
    */
-  mayLeavePage() {
-    if (this.gesturedTabId === this.controlledTabId) this.leavingUntil = Date.now() + LEAVE_MS;
+  mayLeavePage(method) {
+    if (this.controlledTabId == null) return;
+    const until = Date.now() + (LEAVING_METHODS.has(method) ? LEAVE_MS : MAY_LEAVE_MS);
+    const same = this.leaving?.tabId === this.controlledTabId;
+    this.leaving = { tabId: this.controlledTabId, until: same ? Math.max(this.leaving.until, until) : until };
   }
 
-  /** Answer the prompt mayLeavePage() expects. True = handled, don't relay it. */
-  answerLeavePrompt(tabId, params) {
-    if (params?.type !== 'beforeunload' || !(Date.now() < this.leavingUntil)) return false;
-    void chrome.debugger.sendCommand({ tabId }, 'Page.handleJavaScriptDialog', { accept: true }).catch(() => undefined);
-    return true;
+  /**
+   * Before closing a tab whose "Leave site?" our stream armed: leave the page
+   * while we are still attached and can answer. Once detached nobody can, and
+   * chrome.tabs.remove waits for the answer (measured: close-tab timed out).
+   */
+  async emptyGesturedTab(tabId) {
+    if (!this.attached || !(await getOpened()).gestured.includes(tabId)) return;
+    this.mayLeavePage('Page.navigate');
+    await chrome.tabs.update(tabId, { url: 'about:blank' });
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && (await chrome.tabs.get(tabId)).url !== 'about:blank') {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
+  /** Accept the prompt mayLeavePage() expects: this tab, in time, armed by us. */
+  async answerLeavePrompt(tabId, params) {
+    if (params?.type !== 'beforeunload' || tabId !== this.controlledTabId) return;
+    if (this.leaving?.tabId !== tabId || Date.now() >= this.leaving.until) return;
+    this.leaving = null;
+    if (!(await getOpened()).gestured.includes(tabId) || this.controlledTabId !== tabId) return;
+    await chrome.debugger.sendCommand({ tabId }, 'Page.handleJavaScriptDialog', { accept: true }).catch(() => undefined);
   }
 
   /** Tear down for good — the port left the scan range. */
@@ -1792,7 +1840,7 @@ function pickConnection(port) {
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const conn = typeof source.tabId === 'number' ? ownerOf(source.tabId) : null;
   if (!conn) return;
-  if (method === 'Page.javascriptDialogOpening' && conn.answerLeavePrompt(source.tabId, params)) return;
+  if (method === 'Page.javascriptDialogOpening') void conn.answerLeavePrompt(source.tabId, params);
   conn.send({ type: 'event', method, params });
 });
 
@@ -1819,13 +1867,20 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   else if (conn && changeInfo.status) void conn.holdPage(true);
 });
 
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.ghaxSilentHold?.newValue === false) releaseExtension();
+});
+
 chrome.windows.onRemoved.addListener((windowId) => {
   void changeOpened((o) => { delete o.windows[windowId]; });
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   renewer.forget(`tab:${tabId}`);
-  void changeOpened((o) => { o.tabs = o.tabs.filter((id) => id !== tabId); });
+  void changeOpened((o) => {
+    o.tabs = o.tabs.filter((id) => id !== tabId);
+    o.gestured = o.gestured.filter((id) => id !== tabId);
+  });
   const conn = ownerOf(tabId);
   if (!conn) return;
   conn.attached = false;
@@ -1908,6 +1963,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     }
 
     if (message?.action === 'reconnect') {
+      // wake.html: the page closes once we are connected, so hold on our own.
+      if (message.wake) holdExtension(CONNECT_HOLD_MS);
       // The user just entered/changed a pairing code or port. Clear dormancy on
       // every connection and dial now instead of waiting out the slow retry.
       for (const conn of connections.values()) {

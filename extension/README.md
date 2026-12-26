@@ -104,11 +104,12 @@ so while ghax is working (`hold.js`):
   opened never get one.
 - `new-tab` uses a small unfocused window of ghax's own.
 - streams end 5 minutes after the last command. Until then the Mac does not
-  go to sleep by itself.
+  go to sleep by itself. Each reconnect also holds the extension for 1 minute.
 - a page nobody has used may not play audio, so the stream is then started as
-  a user gesture. That marks the page as used and arms its "Leave site?"
-  prompt. The bridge accepts that prompt when it shows within 10 s of a ghax
-  command.
+  a user gesture. For a few seconds the page can do what a click allows, such
+  as opening a pop-up, and its "Leave site?" prompt is armed. The bridge
+  accepts that prompt in such a tab when it shows within 10 s of a `goto`,
+  `reload`, `back` or `forward`, or within 1 s of another command.
 
 A bridge that is already starved can't start its own stream. `wake.html` is
 the push: a visible page of the extension that connects it and closes itself.
