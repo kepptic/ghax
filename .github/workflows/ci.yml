@@ -25,6 +25,9 @@ jobs:
         run: npm run typecheck
       - name: Lint
         run: npm run lint
+      # The build writes extension/build-info.js, which background.js imports.
+      - name: Bridge extension unit tests
+        run: npm run build && npm run test:hold && npm run test:bridge-role && npm run test:bridge-stall
       # Runtime deps only (playwright, source-map); dev tooling is not shipped.
       - name: Audit npm dependencies
         run: npm audit --omit=dev --audit-level=high

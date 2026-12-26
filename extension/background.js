@@ -103,6 +103,9 @@ const MAY_LEAVE_MS = 1_000;
 const RUNNING_LEAVE_MS = 30_000;
 /** Emptying a page before closing it: well inside the daemon's 10 s limit. */
 const EMPTY_TAB_MS = 4_000;
+/** Closing it: a "Leave site?" prompt a person is looking at can hold it up. */
+const REMOVE_TAB_MS = 4_000;
+const FOCUS_WAIT_MS = 1_000;
 const NAVIGATION_TIMEOUT_MS = 8000;
 /**
  * How long a command may keep retrying a transient attach refusal.
@@ -665,7 +668,7 @@ class BridgeConnection {
     this.workUntil = 0;
     // See mayLeavePage(): which tab's "Leave site?" is answered, until when.
     this.leaving = null;
-    this.roleSettled = null;
+    this.roleApplied = null;
     // Disposition assigned by the daemon in `hello-ack` (or a later `role`).
     // 'bound'  — we drive the controlled tab.
     // 'parked' — socket stays OPEN and pinging, but we hold NO chrome.debugger
@@ -958,7 +961,7 @@ class BridgeConnection {
    * (previously we attached before even sending hello, which meant a would-be
    * parked peer grabbed an attachment anyway).
    */
-  async applyRole(role, sessionToken, daemonId, settled) {
+  async applyRole(role, sessionToken, daemonId) {
     const nextDaemonId = typeof daemonId === 'string' && daemonId ? daemonId : null;
     // Being picked as the driver is the start of an agent's work. Once per
     // daemon: an idle agent's flapping socket must not hold the stream.
@@ -990,9 +993,6 @@ class BridgeConnection {
     }
     if (this.bridgeRole === 'bound') {
       await this.restorePersistedTab();
-      // Before the attach: a starved page can leave that hanging, and commands
-      // that don't need the page (tabs, stop) must still get through.
-      settled?.();
       if (this.controlledTabId != null && !this.attached) {
         try {
           claimTab(this, this.controlledTabId);
@@ -1112,8 +1112,12 @@ class BridgeConnection {
     // rendering: rAF never fires and each input event waits ~1.8 s for a
     // frame. So every successful attach re-applies it. Best effort: an old
     // browser without the method still drives fine in the foreground.
-    await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true })
-      .catch(() => undefined);
+    // Not waited for long: a starved page, or one behind a dialog, may not
+    // answer, and every command waits for the attach (handleMessage).
+    await Promise.race([
+      chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, FOCUS_WAIT_MS)),
+    ]);
   }
 
   /**
@@ -1413,10 +1417,8 @@ class BridgeConnection {
     // Handshake disposition, and later promotion/demotion over the live socket
     // (so a rebind never requires a disconnect).
     if (msg.type === 'hello-ack' || msg.type === 'role') {
-      let settled;
-      this.roleSettled = new Promise((resolve) => { settled = resolve; });
-      // finally: a role that failed to apply must not hold every command back.
-      await this.applyRole(msg.role, msg.sessionToken, msg.daemonId, settled).finally(settled);
+      this.roleApplied = this.applyRole(msg.role, msg.sessionToken, msg.daemonId);
+      await this.roleApplied;
       return;
     }
     if (msg.type === 'hello-reject') {
@@ -1429,7 +1431,7 @@ class BridgeConnection {
     // the socket went meanwhile, the daemon has written the command off, and
     // running it now could repeat a click or take a tab for nobody.
     const { ws } = this;
-    await this.roleSettled;
+    await this.roleApplied?.catch(() => undefined);
     if (this.ws !== ws || ws?.readyState !== WebSocket.OPEN) return;
 
     // A command means ghax is working. What the daemon re-sends by itself after
@@ -1528,7 +1530,10 @@ class BridgeConnection {
         try {
           await this.emptyGesturedTab(tabId);
           if (wasControlled) await this.stopControl();
-          await chrome.tabs.remove(tabId);
+          await Promise.race([
+            chrome.tabs.remove(tabId),
+            new Promise((_, reject) => setTimeout(() => reject(new Error(`tab ${tabId} did not close within ${REMOVE_TAB_MS / 1000} s; its page may be asking "Leave site?"`)), REMOVE_TAB_MS)),
+          ]);
         } finally {
           closingTabs.delete(tabId);
         }

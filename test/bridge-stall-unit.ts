@@ -140,7 +140,7 @@ role('parked'); // lets go of the page, so 'bound' has to attach again
 await sleep(50);
 hang(`7 ${FOCUS}`);
 role('bound');
-check(await control('A', 'list-tabs'), 'list-tabs answers while the controlled page hangs');
+check(await control('A', 'list-tabs', {}, 2000), 'list-tabs answers while the controlled page hangs');
 check(await cdp('A', 'Page.handleJavaScriptDialog'), 'a dialog can be answered while the page hangs');
 release(`7 ${FOCUS}`);
 await sleep(50);
@@ -180,6 +180,36 @@ await gestured(9);
 await control('A', 'close-tab', { tabId: 9 }, 9000);
 check(attached.has(9), 'a session close-tab did not open is left attached');
 check((await control('B', 'control-tab', { tabId: 9 }))?.ok, 'a failed close gives the tab back');
+
+{
+  (g.chrome as any).tabs.remove = () => new Promise(() => undefined); // someone chose to stay
+  await gestured();
+  const r = await control('A', 'close-tab', { tabId: 11 }, 9000);
+  check(r?.ok === false, 'close-tab reports a tab that stays open');
+  check((await control('B', 'control-tab', { tabId: 11 }))?.ok, 'and lets others use it');
+}
+
+// The daemon asks for another tab than the one being restored.
+for (const [attachMs, storageMs] of [[0, 1], [1, 5], [5, 1], [20, 2]] as const) {
+  const { attach, sendCommand } = (g.chrome as any).debugger;
+  const set = async (v: object) => { Object.assign(session.data, structuredClone(v)); };
+  await control('A', 'control-tab', { tabId: 7 });
+  role('parked');
+  await sleep(50);
+  (g.chrome as any).debugger.attach = async (t: { tabId: number }) => { await sleep(attachMs); return attach(t); };
+  (g.chrome as any).debugger.sendCommand = async (t: { tabId: number }, m: string) => {
+    if (!attached.has(t.tabId)) throw new Error(`Debugger is not attached to the tab with id: ${t.tabId}.`);
+    return sendCommand(t, m);
+  };
+  session.set = async (v: object) => { await sleep(storageMs); return set(v); };
+  role('bound');
+  const switched = await control('A', 'control-tab', { tabId: 10 });
+  const evaluated = await cdp('A', 'DOM.getDocument');
+  check(switched?.ok && evaluated?.result && attached.has(10) && !attached.has(7), `switch right behind the role, attach ${attachMs} ms, storage ${storageMs} ms`);
+  Object.assign((g.chrome as any).debugger, { attach, sendCommand });
+  session.set = set;
+}
+await control('A', 'control-tab', { tabId: 7 });
 
 // 5. "Leave site?": accepted while a command runs, not for ever, not on the next page.
 await gestured(7);
