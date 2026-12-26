@@ -19,8 +19,8 @@
  * stream carries its own deadline and ends without help from the service
  * worker, which can be evicted at any time.
  *
- * What it can't do is start itself: a bridge that is already starved may not get
- * to run at all. wake.html is the push for that case.
+ * What it can't do is start itself: a starved bridge has to get some time first.
+ * The open native channel is what reaches it (NATIVE_HELLO_TIMEOUT_MS).
  *
  * Kill switch: chrome.storage.local `ghaxSilentHold: false`.
  */

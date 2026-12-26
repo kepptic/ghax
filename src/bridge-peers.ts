@@ -243,9 +243,7 @@ export class PeerRegistry {
    * Shell command that opens a window in that profile without raising it.
    * `open -a <app> --args ...` drops the args when the browser is already
    * running, so the window lands in the last-used profile; the binary hands
-   * --profile-directory to the running instance. It opens the bridge's own
-   * wake page when there is one: a visible page of the extension is what gets a
-   * bridge running that is starved on a busy Mac (extension/hold.js).
+   * --profile-directory to the running instance.
    */
   static openWindowCommand(i: InstalledProfile): string | null {
     const apps: [string, string][] = [
@@ -260,7 +258,7 @@ export class PeerRegistry {
     if (!i.root.includes('/Library/Application Support/')) return null;
     const hit = apps.find(([suffix]) => i.root.endsWith(suffix));
     if (!hit) return null;
-    return `"/Applications/${hit[1]}.app/Contents/MacOS/${hit[1]}" --profile-directory="${i.dir}" ${i.wakeId ? `chrome-extension://${i.wakeId}/wake.html` : 'about:blank'} &`;
+    return `"/Applications/${hit[1]}.app/Contents/MacOS/${hit[1]}" --profile-directory="${i.dir}" about:blank &`;
   }
 
   static describeInstalled(i: InstalledProfile): string {

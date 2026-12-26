@@ -190,8 +190,11 @@ Rules and caveats:
   contrast, drives the browser they already have.)
 - **Opening a window in a given profile** (`BRIDGE_NO_CANDIDATE` ... has not
   connected): run the browser binary, e.g.
-  `"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --profile-directory="Profile 3" chrome-extension://<ghax-ext-id>/wake.html &`
-  (the page connects a bridge that a busy Mac is starving, then closes itself).
+  `"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --profile-directory="Profile 3" about:blank &`.
+  Only when that profile has no window. Never open `popup.html` or another page
+  of the extension to get it connected: the user sees it. On a busy Mac use
+  `ghax attach --extension --timeout 180000` and wait for `session  BOUND` in
+  `ghax bridge instances`.
   `open -a/-na ... --args --profile-directory=` drops the args when the browser
   is running, so the window opens in the last-used profile (measured
   2026-12-04). The error message prints the exact command.

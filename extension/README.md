@@ -112,10 +112,10 @@ so while ghax is working (`hold.js`):
   after it (after `reload`, `back` and `forward`: until the next page loads,
   10 s at most).
 
-A bridge that is already starved can't start its own stream. `wake.html` is
-the push: a visible page of the extension that connects it and closes itself.
-`ghax attach` prints the command that opens it when a profile has not
-connected. It brings the browser to the front for a moment.
+A starved bridge hears of a new agent through the native host, whose channel
+also keeps the worker running, and starts its stream then. No page of the
+extension has to be opened. If it is slow to connect, give `ghax attach` more
+time (`--timeout 180000`).
 
 Turn all of it off with `ghaxSilentHold: false` in this extension's
 `chrome.storage.local`.

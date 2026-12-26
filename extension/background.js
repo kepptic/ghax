@@ -100,6 +100,9 @@ const OWN_WINDOW_SIZE = { width: 1024, height: 700 };
 const LEAVING_METHODS = new Set(['Page.reload', 'Page.navigateToHistoryEntry']);
 const LEAVE_MS = 10_000;
 const MAY_LEAVE_MS = 1_000;
+const RUNNING_LEAVE_MS = 30_000;
+/** Emptying a page before closing it: well inside the daemon's 10 s limit. */
+const EMPTY_TAB_MS = 4_000;
 const NAVIGATION_TIMEOUT_MS = 8000;
 /**
  * How long a command may keep retrying a transient attach refusal.
@@ -138,8 +141,12 @@ const KEEPALIVE_ALARM_B = 'ghax-bridge-keepalive-b';
 const KEEPALIVE_ALARMS = new Set([KEEPALIVE_ALARM_A, KEEPALIVE_ALARM_B]);
 const KEEPALIVE_PERIOD_MIN = 0.5;
 
-/** Wait this long for the host's `host-hello` before falling back to the scan. */
-const NATIVE_HELLO_TIMEOUT_MS = 1500;
+/**
+ * Wait this long for the host's `host-hello` before falling back to the scan.
+ * Long, because on a busy Mac the host is just slow, and giving up closes the
+ * channel that keeps this worker running. A missing host fails at once instead.
+ */
+const NATIVE_HELLO_TIMEOUT_MS = 20_000;
 /** While on the scan fallback, retry the native host this often (host installed later). */
 const NATIVE_RETRY_MS = 5 * 60_000;
 const NATIVE_HOST_NAME = 'com.kepptic.ghax';
@@ -448,6 +455,9 @@ async function showInOwnWindow(tabId, daemonId) {
 
 // ─── Tab-ownership registry ────────────────────────────────────
 
+/** Tabs a connection is closing right now: nobody else may claim them. */
+const closingTabs = new Map();
+
 /**
  * The connection that owns `tabId`, or null. Self-heals a stale entry: a
  * connection that no longer names the tab as its control target has no claim
@@ -510,6 +520,8 @@ async function getSessionNonce() {
 function claimTab(conn, tabId) {
   const owner = ownerOf(tabId);
   if (owner && owner !== conn) throw conflictError(tabId, owner);
+  const closing = closingTabs.get(tabId);
+  if (closing && closing !== conn) throw conflictError(tabId, closing);
   tabOwners.set(tabId, conn);
 }
 
@@ -653,7 +665,7 @@ class BridgeConnection {
     this.workUntil = 0;
     // See mayLeavePage(): which tab's "Leave site?" is answered, until when.
     this.leaving = null;
-    this.roleApplied = null;
+    this.roleSettled = null;
     // Disposition assigned by the daemon in `hello-ack` (or a later `role`).
     // 'bound'  — we drive the controlled tab.
     // 'parked' — socket stays OPEN and pinging, but we hold NO chrome.debugger
@@ -946,7 +958,7 @@ class BridgeConnection {
    * (previously we attached before even sending hello, which meant a would-be
    * parked peer grabbed an attachment anyway).
    */
-  async applyRole(role, sessionToken, daemonId) {
+  async applyRole(role, sessionToken, daemonId, settled) {
     const nextDaemonId = typeof daemonId === 'string' && daemonId ? daemonId : null;
     // Being picked as the driver is the start of an agent's work. Once per
     // daemon: an idle agent's flapping socket must not hold the stream.
@@ -978,6 +990,9 @@ class BridgeConnection {
     }
     if (this.bridgeRole === 'bound') {
       await this.restorePersistedTab();
+      // Before the attach: a starved page can leave that hanging, and commands
+      // that don't need the page (tabs, stop) must still get through.
+      settled?.();
       if (this.controlledTabId != null && !this.attached) {
         try {
           claimTab(this, this.controlledTabId);
@@ -1398,8 +1413,10 @@ class BridgeConnection {
     // Handshake disposition, and later promotion/demotion over the live socket
     // (so a rebind never requires a disconnect).
     if (msg.type === 'hello-ack' || msg.type === 'role') {
-      this.roleApplied = this.applyRole(msg.role, msg.sessionToken, msg.daemonId);
-      await this.roleApplied;
+      let settled;
+      this.roleSettled = new Promise((resolve) => { settled = resolve; });
+      // finally: a role that failed to apply must not hold every command back.
+      await this.applyRole(msg.role, msg.sessionToken, msg.daemonId, settled).finally(settled);
       return;
     }
     if (msg.type === 'hello-reject') {
@@ -1408,8 +1425,12 @@ class BridgeConnection {
     }
 
     // The daemon sends its first command right behind the role, and applying a
-    // role takes several awaits: handled earlier, that command is refused.
-    await this.roleApplied?.catch(() => undefined);
+    // role takes several awaits: handled earlier, that command is refused. If
+    // the socket went meanwhile, the daemon has written the command off, and
+    // running it now could repeat a click or take a tab for nobody.
+    const { ws } = this;
+    await this.roleSettled;
+    if (this.ws !== ws || ws?.readyState !== WebSocket.OPEN) return;
 
     // A command means ghax is working. What the daemon re-sends by itself after
     // a reconnect (the control target, enableBridgeDomains) does not.
@@ -1498,13 +1519,19 @@ class BridgeConnection {
         if (typeof tabId !== 'number') throw new Error('close-tab requires a numeric tabId');
         const owner = ownerOf(tabId);
         if (owner && owner !== this) throw conflictError(tabId, owner);
+        const closing = closingTabs.get(tabId);
+        if (closing && closing !== this) throw conflictError(tabId, closing);
         const wasControlled = this.controlledTabId === tabId;
-        await this.emptyGesturedTab(tabId);
-        if (wasControlled) await this.stopControl();
-        // stopControl awaits: another connection may have claimed the tab meanwhile.
-        const ownerNow = ownerOf(tabId);
-        if (ownerNow && ownerNow !== this) throw conflictError(tabId, ownerNow);
-        await chrome.tabs.remove(tabId);
+        // Reserved until it is gone: the steps below await, and another agent
+        // must not start working in a tab that is about to close.
+        closingTabs.set(tabId, this);
+        try {
+          await this.emptyGesturedTab(tabId);
+          if (wasControlled) await this.stopControl();
+          await chrome.tabs.remove(tabId);
+        } finally {
+          closingTabs.delete(tabId);
+        }
         this.send({ type: 'control-ack', id, ok: true, tabId: this.controlledTabId, result: { closed: tabId } });
         return;
       }
@@ -1698,14 +1725,15 @@ class BridgeConnection {
    */
   mayLeavePage(method) {
     if (this.leaving?.tabId !== this.controlledTabId) {
-      this.leaving = { tabId: this.controlledTabId, until: 0, running: 0 };
+      this.leaving = { tabId: this.controlledTabId, until: 0, running: new Set() };
     }
     const leaving = this.leaving;
-    leaving.running++;
+    const command = { startedAt: Date.now() };
+    leaving.running.add(command);
     // The time counts from when the command is done: on a busy Mac a click can
     // take seconds to reach the page.
     return () => {
-      leaving.running--;
+      leaving.running.delete(command);
       leaving.until = Math.max(leaving.until, Date.now() + (LEAVING_METHODS.has(method) ? LEAVE_MS : MAY_LEAVE_MS));
     };
   }
@@ -1718,33 +1746,45 @@ class BridgeConnection {
   async emptyGesturedTab(tabId) {
     if (!(await getOpened()).gestured.includes(tabId)) return;
     const target = { tabId };
-    const borrowed = !(this.attached && this.controlledTabId === tabId);
     const accept = (source, method, params) => {
       if (source.tabId !== tabId || method !== 'Page.javascriptDialogOpening' || params?.type !== 'beforeunload') return;
       void chrome.debugger.sendCommand(target, 'Page.handleJavaScriptDialog', { accept: true }).catch(() => undefined);
     };
-    chrome.debugger.onEvent.addListener(accept);
-    try {
-      if (borrowed) await chrome.debugger.attach(target, '1.3');
+    let over = false;
+    let borrowed = false;
+    // Only a session opened here, and closingTabs keeps other agents off it.
+    const giveBack = () => (borrowed ? chrome.debugger.detach(target).catch(() => undefined) : undefined);
+    const empty = async () => {
+      if (!(this.attached && this.controlledTabId === tabId)) {
+        await chrome.debugger.attach(target, '1.3');
+        borrowed = true;
+        if (over) { await giveBack(); return; }
+      }
       await chrome.debugger.sendCommand(target, 'Page.enable', {});
+      if (over) return;
       await chrome.tabs.update(tabId, { url: 'about:blank' });
-      const deadline = Date.now() + 5000;
-      while (Date.now() < deadline && (await chrome.tabs.get(tabId)).url !== 'about:blank') {
+      while (!over && (await chrome.tabs.get(tabId)).url !== 'about:blank') {
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
-    } catch {
-      // Not attachable: close it the plain way.
-    } finally {
-      chrome.debugger.onEvent.removeListener(accept);
-      if (borrowed) await chrome.debugger.detach(target).catch(() => undefined);
-    }
+    };
+    chrome.debugger.onEvent.addListener(accept);
+    // A page that can't be attached or doesn't answer is closed the plain way.
+    await Promise.race([
+      empty().catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, EMPTY_TAB_MS)),
+    ]);
+    over = true;
+    chrome.debugger.onEvent.removeListener(accept);
+    await giveBack();
   }
 
   /** Accept the prompt mayLeavePage() expects: this tab, in time, armed by us. */
   async answerLeavePrompt(tabId, params) {
     if (params?.type !== 'beforeunload' || tabId !== this.controlledTabId) return;
     if (this.leaving?.tabId !== tabId) return;
-    if (this.leaving.running === 0 && Date.now() >= this.leaving.until) return;
+    // An eval that never finishes counts only for a while.
+    const running = [...this.leaving.running].some((c) => Date.now() - c.startedAt < RUNNING_LEAVE_MS);
+    if (!running && Date.now() >= this.leaving.until) return;
     if (!(await getOpened()).gestured.includes(tabId) || this.controlledTabId !== tabId) return;
     await chrome.debugger.sendCommand({ tabId }, 'Page.handleJavaScriptDialog', { accept: true }).catch(() => undefined);
   }
@@ -1871,6 +1911,10 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   const conn = typeof source.tabId === 'number' ? ownerOf(source.tabId) : null;
   if (!conn) return;
   if (method === 'Page.javascriptDialogOpening') void conn.answerLeavePrompt(source.tabId, params);
+  // The page the command left is gone: the next one's prompt is a person's. Not
+  // on tabs.onUpdated 'loading', which can come before the old page's prompt.
+  // A command still running belongs to the old page too, so all of it goes.
+  if (method === 'Page.frameNavigated' && !params?.frame?.parentId && conn.leaving?.tabId === source.tabId) conn.leaving = null;
   conn.send({ type: 'event', method, params });
 });
 
@@ -1891,8 +1935,6 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 // chance to recover, including the user clicking through the interstitial.
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   const conn = ownerOf(tabId);
-  // The page the command left is gone: the next one's prompt is a person's.
-  if (changeInfo.status === 'loading' && conn?.leaving?.tabId === tabId) conn.leaving.until = 0;
   if (conn && !conn.attached) conn.scheduleReattach();
   // Both ends of a load: 'loading' covers a slow page, 'complete' one whose
   // document was swapped after that.
@@ -1995,8 +2037,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     }
 
     if (message?.action === 'reconnect') {
-      // wake.html: the page closes once we are connected, so hold on our own.
-      if (message.wake) holdExtension(CONNECT_HOLD_MS);
       // The user just entered/changed a pairing code or port. Clear dormancy on
       // every connection and dial now instead of waiting out the slow retry.
       for (const conn of connections.values()) {

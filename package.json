@@ -26,6 +26,7 @@
     "test:popup-view": "tsx test/popup-view-unit.ts",
     "test:hold": "tsx test/hold-unit.ts",
     "test:bridge-role": "tsx test/bridge-role-unit.ts",
+    "test:bridge-stall": "tsx test/bridge-stall-unit.ts",
     "test:fetch-rank": "tsx test/fetch-rank-unit.ts",
     "test:bridge-sim": "tsx test/bridge-sim.ts",
     "test:bridge-multi-sim": "tsx test/bridge-multi-sim.ts",

@@ -4153,7 +4153,7 @@ function bridgeError(raw: unknown, ctx?: { tab?: string | null }): BridgeError {
     return new BridgeError(
       message,
       'BRIDGE_NOT_CONNECTED',
-      'Load extension/ unpacked in edge://extensions, then click "Control this tab" in the ghax bridge popup (or run `ghax bridge control --active`). If it was connected before, a busy Mac may be starving it: open the extension\'s wake.html in that browser, then retry.',
+      'Load extension/ unpacked in edge://extensions, then click "Control this tab" in the ghax bridge popup (or run `ghax bridge control --active`). If it was connected before, wait and retry: on a busy Mac it can take a minute or two to come back.',
     );
   }
   return new BridgeError(message, 'BRIDGE_ERROR');

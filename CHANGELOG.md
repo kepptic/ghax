@@ -13,7 +13,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Bridge commands no longer stall or time out on a busy Mac. macOS runs hidden and covered browser processes at background priority, so with the CPU full a page could wait minutes. While ghax is working, the bridge extension and the pages ghax opened play a silent audio stream, which keeps them at normal priority. It ends 5 minutes after the last command, and the Mac does not go to sleep by itself before that. Turn it off with `ghaxSilentHold: false` in the extension's `chrome.storage.local`. Tabs you opened yourself never get a stream. In a page ghax opened, starting it can count as a click, see [extension/README.md](extension/README.md).
-- The command printed when a browser profile has not connected now opens the extension's own `wake.html`, which gets a starved bridge connected and closes itself.
+- The bridge extension waits up to 20 s for the native host, up from 1.5 s. On a busy Mac it gave up too early, dropped the channel that keeps it running, and `ghax attach --extension` could wait minutes until someone opened a page of the extension.
 
 Reload the bridge extension after updating (`ghax bridge reload`). It has a new permission, `offscreen`, which shows no warning.
 

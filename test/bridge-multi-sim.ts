@@ -1548,7 +1548,6 @@ async function main(): Promise<void> {
     assert(/installed profile edge:KEPPTIC \(Profile 2\).*has not connected/.test(r.selection.message!), r.selection.message!);
     const real = { family: 'edge', root: '/Users/x/Library/Application Support/Microsoft Edge', dir: 'Profile 3', name: 'KEPPTIC' };
     assert(PeerRegistry.openWindowCommand(real) === '"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --profile-directory="Profile 3" about:blank &', String(PeerRegistry.openWindowCommand(real)));
-    assert(PeerRegistry.openWindowCommand({ ...real, wakeId: EXT })!.endsWith(`--profile-directory="Profile 3" chrome-extension://${EXT}/wake.html &`), 'opens the wake page when the extension has one');
     assert(PeerRegistry.openWindowCommand({ ...real, root: '/Users/x/Library/Application Support/Google/Chrome Beta' })!.includes('Google Chrome Beta.app'), 'chrome beta app');
     assert(PeerRegistry.openWindowCommand(KEPPTIC_EDGE) === null, 'non-macOS root gives no command');
     // No installed match: the connected-peer rule still applies.
