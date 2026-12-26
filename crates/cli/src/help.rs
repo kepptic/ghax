@@ -98,10 +98,11 @@ Tab:
   find <url-substring>            # list tabs matching (pipe into 'tab')
   new-window [url]                # new background window, same profile
   new-tab [url] [--window <windowId>]
-                                  # new background tab in an existing window
-                                  #   (windowId from 'tabs --json'; bridge only),
-                                  #   never focused; becomes the tab this
-                                  #   daemon drives
+                                  # new tab, never focused; becomes the tab this
+                                  #   daemon drives. Bridge on macOS: in a small
+                                  #   window of ghax's own. --window: inactive
+                                  #   tab in that window (windowId from
+                                  #   'tabs --json'; bridge only)
   close-tab ['#n' | id] [--force]  # close this daemon's tab (no arg) or the
                                   #   given one; leaves no active tab. Only
                                   #   tabs opened by new-tab/new-window

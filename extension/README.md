@@ -92,6 +92,32 @@ alive and self-healing so you don't have to babysit it:
   "the action MAY have landed — verify with `ghax snapshot`" instead of
   risking a double-submit.
 
+### Staying responsive on a busy Mac
+
+macOS runs a browser process nobody is looking at at background priority, on
+the efficiency cores. When those are full, this extension and any hidden or
+covered page wait for minutes. The browser exempts a process that plays audio,
+so while ghax is working (`hold.js`):
+
+- a silent stream runs in an offscreen document (the `"offscreen"`
+  permission) and in each page ghax opened, in an isolated world. Tabs you
+  opened never get one.
+- `new-tab` uses a small unfocused window of ghax's own.
+- streams end 5 minutes after the last command. Until then the Mac does not
+  go to sleep by itself.
+- a page nobody has used may not play audio, so the stream is then started as
+  a user gesture. That marks the page as used and arms its "Leave site?"
+  prompt. The bridge accepts that prompt when it shows within 10 s of a ghax
+  command.
+
+A bridge that is already starved can't start its own stream. `wake.html` is
+the push: a visible page of the extension that connects it and closes itself.
+`ghax attach` prints the command that opens it when a profile has not
+connected. It brings the browser to the front for a moment.
+
+Turn all of it off with `ghaxSilentHold: false` in this extension's
+`chrome.storage.local`.
+
 Net effect: leave it idle, come back, and page commands still work — no user
 action needed.
 

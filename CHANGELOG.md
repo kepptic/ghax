@@ -5,8 +5,17 @@ All notable changes to ghax are tracked here.
 Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Changed
 
-_No changes yet._
+- Bridge, macOS: `ghax new-tab` without `--window` opens the page in a small unfocused window of ghax's own (one per daemon, reused) instead of a hidden tab behind yours. `--window <windowId>` still gives an inactive tab there.
+- `new-tab` and `new-window` over the bridge wait up to 30 s, up from 10 s. The first page after a cold start needs a new browser process.
+
+### Fixed
+
+- Bridge commands no longer stall or time out on a busy Mac. macOS runs hidden and covered browser processes at background priority, so with the CPU full a page could wait minutes. While ghax is working, the bridge extension and the pages ghax opened play a silent audio stream, which keeps them at normal priority. It ends 5 minutes after the last command, and the Mac does not go to sleep by itself before that. Turn it off with `ghaxSilentHold: false` in the extension's `chrome.storage.local`. Tabs you opened yourself never get a stream.
+- The command printed when a browser profile has not connected now opens the extension's own `wake.html`, which gets a starved bridge connected and closes itself.
+
+Reload the bridge extension after updating (`ghax bridge reload`). It has a new permission, `offscreen`, which shows no warning.
 
 ## [0.24.2] - 2026-12-22
 ### Changed

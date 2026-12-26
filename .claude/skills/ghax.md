@@ -190,7 +190,8 @@ Rules and caveats:
   contrast, drives the browser they already have.)
 - **Opening a window in a given profile** (`BRIDGE_NO_CANDIDATE` ... has not
   connected): run the browser binary, e.g.
-  `"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --profile-directory="Profile 3" about:blank &`.
+  `"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --profile-directory="Profile 3" chrome-extension://<ghax-ext-id>/wake.html &`
+  (the page connects a bridge that a busy Mac is starving, then closes itself).
   `open -a/-na ... --args --profile-directory=` drops the args when the browser
   is running, so the window opens in the last-used profile (measured
   2026-12-04). The error message prints the exact command.
@@ -296,7 +297,7 @@ ghax tab '#2'                            # row 2 of the last `tabs` (refused if 
 ghax tab edge-work:42                    # full id: <brand>-<profile>:<chrome tab id> on the bridge
 ghax tab 42                              # only if exactly one tab has id 42, else refused
 ghax tab '#2' --focus                    # also raise it (default: background, no focus)
-ghax new-tab https://example.com         # background tab in the current window, now yours
+ghax new-tab https://example.com         # now yours, no focus taken; bridge on macOS: in ghax's own small window (a hidden tab stalls on a busy Mac)
 ghax close-tab                           # close my tab when done (window.close() is ignored); no active tab after
 ghax close-tab '#3' --force              # a tab I didn't open needs --force; another agent's is always refused
 ghax goto https://example.com
@@ -464,7 +465,7 @@ window forward: the user keeps working in their own tabs while you drive yours.
   the only way in is a click that opens a new tab, say so before you click.
 - Don't open URLs with `open -a`/`open <url>` from the shell: that raises the browser.
 - Before `new-tab`, select a tab in the right browser/profile (`ghax tab '#n'`): new
-  tabs land in the current tab's window. With several profiles bound (`--browser
+  tabs open in that browser and profile. With several profiles bound (`--browser
   all`), check `ghax tabs` shows the profile you need (e.g. `DAG Tech`) on your row.
 
 ### Pre-flight: a window, your own tab, then work (enforced, G 2026-11-13)
@@ -492,7 +493,7 @@ ghax eval 'navigator.userAgent.includes("Edg/")'   # must print true
 
 # 3. Your own tab, in the DAG Tech profile, never someone else's.
 ghax tabs              # pick a row whose profile is "DAG Tech" (any controlledBy) to anchor the window
-ghax tab '#n'          # anchors new tabs to that row's window; does NOT claim it for work
+ghax tab '#n'          # anchors new tabs to that row's profile; does NOT claim it for work
 ghax new-tab <url>     # background tab: this is the only tab you work in
 ```
 

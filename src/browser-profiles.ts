@@ -329,6 +329,8 @@ export interface InstalledProfile {
   dir: string;
   /** Name from Local State `.profile.info_cache[dir].name`; the dir when unnamed. */
   name: string;
+  /** The bridge's extension id, when its folder has wake.html. */
+  wakeId?: string;
 }
 
 /** User Data root → hello family. Mirrors BROWSERS in crates/cli/src/profiles.rs. */
@@ -464,14 +466,19 @@ export function readBridgeInventory(
       const { paths, gaps } = unpackedExtensions(path.join(root, dir));
       for (const g of gaps) gap(`${dir}: ${g}`);
       let found = false;
-      for (const p of paths.values()) {
+      const wakeIds: string[] = [];
+      for (const [id, p] of paths) {
         const m = isBridgeManifest(p);
-        if (m === 'yes') found = true;
+        if (m === 'yes') {
+          found = true;
+          // The id ends up in a shell command: only the exact 32 letters.
+          if (EXTENSION_ID.test(id) && fs.existsSync(path.join(p, 'wake.html'))) wakeIds.push(id);
+        }
         else if (m !== 'no') gap(`${dir}: ${m.reason}`);
       }
       if (!found) continue;
       const name = typeof entry?.name === 'string' && entry.name ? entry.name : dir;
-      inv.profiles.push({ family: brand, root, dir, name });
+      inv.profiles.push({ family: brand, root, dir, name, ...(wakeIds.length === 1 ? { wakeId: wakeIds[0] } : {}) });
     }
   }
   return inv;

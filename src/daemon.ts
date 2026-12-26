@@ -1818,6 +1818,8 @@ function afterClose(ctx: Ctx, id: string): { closed: string; active: string | nu
 }
 
 const NEW_TARGET_TIMEOUT_MS = 10_000;
+/** The first page after a cold start needs a new process, >10 s on a busy Mac. */
+const BRIDGE_NEW_TAB_TIMEOUT_MS = 30_000;
 
 /**
  * Open a background tab (`newTab`, in an existing window) or a background
@@ -1832,7 +1834,7 @@ async function openBackgroundTab(
     const bridge = verbBridge(ctx);
     const ack = await bridge.sendControl(verb === 'newWindow'
       ? { action: 'new-window', url }
-      : { action: 'new-tab', url, ...(windowId === null ? {} : { windowId }) });
+      : { action: 'new-tab', url, ...(windowId === null ? {} : { windowId }) }, BRIDGE_NEW_TAB_TIMEOUT_MS);
     const tab = ack.result as Partial<BridgeTab> | undefined;
     if (!tab || typeof tab.id !== 'number') {
       throw new Error(`${verb}: extension did not return the new tab. If it predates new-tab, run 'ghax bridge reload'.`);
@@ -4151,7 +4153,7 @@ function bridgeError(raw: unknown, ctx?: { tab?: string | null }): BridgeError {
     return new BridgeError(
       message,
       'BRIDGE_NOT_CONNECTED',
-      'Load extension/ unpacked in edge://extensions, then click "Control this tab" in the ghax bridge popup (or run `ghax bridge control --active`).',
+      'Load extension/ unpacked in edge://extensions, then click "Control this tab" in the ghax bridge popup (or run `ghax bridge control --active`). If it was connected before, a busy Mac may be starving it: open the extension\'s wake.html in that browser, then retry.',
     );
   }
   return new BridgeError(message, 'BRIDGE_ERROR');
