@@ -23,7 +23,7 @@ only Claude-specific detail and workflow recipes. Humans: CONTRIBUTING.md.
 ### QA a site end-to-end
 
 ```bash
-ghax attach
+ghax attach --launch --headless   # or --port <n> for a browser started for this task
 ghax qa --url https://example.com --out /tmp/report.json
 # Produces {urlsAttempted, urlsOk, pages: [{url, refCount, consoleErrors, failedRequests, screenshotPath?}]}
 ```
@@ -39,7 +39,7 @@ ghax perf --wait 2000    # let SPA hydration settle
 ### Test a Chrome extension after rebuild
 
 ```bash
-ghax attach
+ghax attach --port 9222        # the browser your extension is loaded in
 ghax ext list                  # find your ext-id
 ghax ext hot-reload <ext-id>   # reload SW + re-inject content scripts
 # Returns { ok, tabs: [...], swVersion, durationMs }
@@ -100,7 +100,7 @@ strict one-shot semantics.
 ```bash
 # Agent side:
 export GHAX_STATE_FILE=/tmp/ghax-agent.json
-ghax attach
+ghax attach --port 9222   # name their browser; for their everyday profile use --extension
 tab=$(ghax new-window https://target.com --json | jq -r .id)
 # Work in $tab — user's other tabs/windows untouched, no focus steal.
 ```
