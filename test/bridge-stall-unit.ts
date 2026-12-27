@@ -300,4 +300,35 @@ for (const how of ['parked', 'reconnect']) {
   (g.chrome as any).debugger.attach = attach;
 }
 
+// 9. A's port is dropped during a slow attach (last: A is gone afterwards).
+// GHAX_TEST_SWITCH=1 covers a slow switch instead of the attach for a role.
+{
+  await control('B', 'stop');
+  await control('A', 'control-tab', { tabId: 7 });
+  const { attach } = (g.chrome as any).debugger;
+  let settle: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { settle = resolve; });
+  let first = true;
+  const slow = async (t: { tabId: number }) => {
+    if (first) { first = false; await gate; }
+    return attach(t);
+  };
+  if (process.env.GHAX_TEST_SWITCH) {
+    (g.chrome as any).debugger.attach = slow;
+    void control('A', 'control-tab', { tabId: 14 }, 50);
+  } else {
+    role('parked');
+    await sleep(50);
+    (g.chrome as any).debugger.attach = slow;
+    role('bound');
+  }
+  await sleep(50);
+  await (g.chrome as any).storage.local.set({ bridgePort: 9224 });
+  alarm.fire({ name: 'ghax-bridge-keepalive' });
+  await sleep(100);
+  settle();
+  await sleep(1000);
+  check((await control('B', 'control-tab', { tabId: 7 }))?.ok, 'an agent that is gone does not take its tab back');
+}
+
 process.exit(failed ? 1 : 0);

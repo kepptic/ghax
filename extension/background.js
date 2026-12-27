@@ -1597,6 +1597,10 @@ class BridgeConnection {
       if (tabOwners.get(this.controlledTabId) === this) tabOwners.delete(this.controlledTabId);
     }
     this.attached = false;
+    // An attach or a switch still under way must not claim a tab for a
+    // connection nobody can reach any more.
+    this.bridgeRole = null;
+    this.controlledTabId = null;
   }
 }
 
