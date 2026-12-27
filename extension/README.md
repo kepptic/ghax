@@ -91,37 +91,25 @@ alive and self-healing so you don't have to babysit it:
   flight are replayed; anything that could have mutated the page reports
   "the action MAY have landed — verify with `ghax snapshot`" instead of
   risking a double-submit.
-
-### Staying responsive on a busy Mac
-
-macOS runs a browser process nobody is looking at at background priority, on
-the efficiency cores. When those are full, this extension and any hidden or
-covered page wait for minutes. The browser exempts a process that plays audio,
-so while ghax is working (`hold.js`):
-
-- a silent stream runs in an offscreen document (the `"offscreen"`
-  permission) and in each page ghax opened, in an isolated world. Tabs you
-  opened never get one.
-- `new-tab` uses a small unfocused window of ghax's own.
-- streams end 5 minutes after the last command. Until then the Mac does not
-  go to sleep by itself. Each reconnect also holds the extension for 1 minute.
-- a page nobody has used may not play audio, so the stream is then started as
-  a user gesture. For a few seconds the page can do what a click allows, such
-  as opening a pop-up, and its "Leave site?" prompt is armed. The bridge
-  accepts that prompt in such a tab while a ghax command runs and for 1 s
-  after it (after `reload`, `back` and `forward`: until the next page loads,
-  10 s at most).
-
-A starved bridge hears of a new agent through the native host, whose channel
-also keeps the worker running, and starts its stream then. No page of the
-extension has to be opened. If it is slow to connect, give `ghax attach` more
-time (`--timeout 180000`).
-
-Turn all of it off with `ghaxSilentHold: false` in this extension's
-`chrome.storage.local`.
+- The daemon cuts a connection only after 60s without a frame
+  (`GHAX_BRIDGE_LIVENESS_MS`). Time the daemon itself was paused does not
+  count.
 
 Net effect: leave it idle, come back, and page commands still work — no user
 action needed.
+
+### Busy Macs
+
+macOS runs hidden pages and extension workers at background priority. With the
+CPU full they can wait minutes, and nothing outside the browser can raise them.
+Starting the browser with one option keeps them at normal priority:
+
+```bash
+open -g -a "/Applications/Microsoft Edge.app" --args --disable-renderer-backgrounding
+```
+
+It only takes effect when the browser starts, so quit it first. A start from the
+Dock leaves the option out. Hidden pages then use as much CPU as visible ones.
 
 ## How it fits together
 

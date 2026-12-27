@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::args::Parsed;
+use crate::dispatch::EXIT_USAGE;
 use crate::state::{self, Config, DaemonState};
 
 // ── Exit codes (mirror dispatch.rs constants) ─────────────────────────────────
@@ -1957,7 +1958,21 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
 // way today — see extension/README.md for the full scope note.
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// How long `attach --extension` waits for the browser: `--timeout <ms>`, 60 s
+/// without it. `None` for a value that is not a positive number of ms.
+fn extension_wait(parsed: &Parsed) -> Option<Duration> {
+    let Some(raw) = parsed.flags.get("timeout") else {
+        return Some(Duration::from_secs(60));
+    };
+    let ms: u64 = raw.as_str()?.parse().ok()?;
+    (ms > 0).then(|| Duration::from_millis(ms))
+}
+
 fn cmd_attach_extension(parsed: &Parsed, cfg: &Config) -> Result<i32> {
+    let Some(wait) = extension_wait(parsed) else {
+        eprintln!("ghax: --timeout needs milliseconds, e.g. --timeout 180000");
+        return Ok(EXIT_USAGE);
+    };
     let requested_port = parsed
         .flags
         .get("bridge-port")
@@ -2012,7 +2027,7 @@ fn cmd_attach_extension(parsed: &Parsed, cfg: &Config) -> Result<i32> {
     if let Some(code) = &pair_code {
         println!("  ⚷  Pairing required. In the ghax bridge popup, enter this code: {code}");
     }
-    println!("Starting daemon in bridge mode (up to 60s)...");
+    println!("Starting daemon in bridge mode...");
 
     let state = spawn_daemon_bridge(
         cfg,
@@ -2034,14 +2049,12 @@ fn cmd_attach_extension(parsed: &Parsed, cfg: &Config) -> Result<i32> {
             "  Port {bridge_port} was busy (another ghax daemon?) — this one took {actual_port}."
         );
     }
-    println!("Waiting for the extension on ws://127.0.0.1:{actual_port}...");
+    println!(
+        "Waiting up to {}s for the extension on ws://127.0.0.1:{actual_port}...",
+        wait.as_secs_f32()
+    );
 
-    match wait_for_extension(
-        state.port,
-        actual_port,
-        Duration::from_secs(60),
-        control_active,
-    ) {
+    match wait_for_extension(state.port, actual_port, wait, control_active) {
         Ok((info, controlled_tab)) => {
             let label = match &info {
                 Some((agent, version)) => format!(" ({agent} v{version})"),
@@ -2160,10 +2173,12 @@ fn wait_for_extension(
                 ""
             };
             return Err(anyhow::anyhow!(
-                "timed out after 60s waiting for the ghax bridge extension on :{bridge_port}.\n  \
+                "timed out after {}s waiting for the ghax bridge extension on :{bridge_port}. \
+                 On a busy machine give it longer: --timeout 180000.\n  \
                  Check: extension loaded unpacked (developer mode on), and — without --control-active — \
                  that you clicked \"Control this tab\" in its popup. The daemon is still running — \
-                 `ghax detach` to stop it, or retry once the extension is loaded.{extra}"
+                 `ghax detach` to stop it, or retry once the extension is loaded.{extra}",
+                timeout.as_secs_f32()
             ));
         }
         std::thread::sleep(Duration::from_millis(300));
@@ -2754,6 +2769,22 @@ mod tests {
             "instances": [{ "instanceId": "ccc333", "browser": "chrome", "label": "", "port": 9224, "connected": true, "matches": false }],
         }})
         .to_string()
+    }
+
+    #[test]
+    fn extension_wait_uses_the_timeout_flag() {
+        let wait = |args: &[&str]| {
+            let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            extension_wait(&crate::args::parse(&argv))
+        };
+        assert_eq!(wait(&["--extension"]), Some(Duration::from_secs(60)));
+        assert_eq!(
+            wait(&["--extension", "--timeout", "180000"]),
+            Some(Duration::from_secs(180))
+        );
+        assert_eq!(wait(&["--timeout", "3m"]), None);
+        assert_eq!(wait(&["--timeout", "0"]), None);
+        assert_eq!(wait(&["--timeout"]), None);
     }
 
     #[test]

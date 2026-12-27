@@ -1830,7 +1830,7 @@ async function main(): Promise<void> {
     await withBridge(async (bridge, port) => {
       const ext = new FakeExt(port, 'inst-a');
       await ext.connect();
-      await until(() => bridge.connected, 'bridge to report connected');
+      await until(() => bridge.connected && ext.role !== null, 'bridge to report connected');
       assert(ext.role === 'bound', `expected bound, got ${ext.role}`);
       assert(bridge.state === 'BOUND', `state ${bridge.state}`);
       assert(bridge.controlledTabId === 42, `controlledTabId ${bridge.controlledTabId}`);
@@ -2104,6 +2104,19 @@ async function main(): Promise<void> {
       // `close` fires deterministically instead of the socket hanging half-open.
       await until(() => bridge.state !== 'BOUND', 'liveness to fire', 4000);
       assert(ext.closes >= 1, 'socket should have been terminated');
+    });
+  });
+
+  await test('liveness: a pause of this process does not count as silence', async () => {
+    await withBridge(async (bridge, port) => {
+      const ext = new FakeExt(port, 'inst-a', 'edge', '', /* autoPing */ false);
+      await ext.connect();
+      await until(() => bridge.connected, 'bind');
+      const end = Date.now() + LIVENESS_MS * 2;
+      while (Date.now() < end) { /* the whole process hangs, like on a starved Mac */ }
+      await sleep(LIVENESS_MS / 3);
+      assert(bridge.state === 'BOUND' && ext.closes === 0, `cut after a pause: ${bridge.state}, ${ext.closes} closes`);
+      await until(() => bridge.state !== 'BOUND', 'real silence still cuts it', 4000);
     });
   });
 
@@ -2455,7 +2468,7 @@ async function main(): Promise<void> {
       const right = new FakeExt(port, 'inst-right');
       right.pairToken = '424242';
       await right.connect();
-      await until(() => bridge.connected, 'correct code to bind');
+      await until(() => bridge.connected && right.role !== null, 'correct code to bind');
       assert(right.role === 'bound', `correct code should bind, got ${right.role}`);
     }, { pairCode: '424242' });
   });
@@ -2485,7 +2498,7 @@ async function main(): Promise<void> {
       const good = new FakeExt(port, 'inst-good');
       good.pairToken = '424242';
       await good.connect();
-      await until(() => bridge.connected, 'correct code binds despite the burst', 4000);
+      await until(() => bridge.connected && good.role !== null, 'correct code binds despite the burst', 4000);
       assert(good.role === 'bound', `legit browser must bind, got ${good.role}`);
     }, { pairCode: '424242' });
   });

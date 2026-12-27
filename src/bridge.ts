@@ -77,13 +77,12 @@ export interface BridgeExtensionInfo {
  * CDP commands): attach the browser's current active tab, a specific tab, or
  * detach entirely. See the wire-protocol comment in extension/background.js.
  */
-// `resume: true` marks a target re-sent after a reconnect: nobody ran a command.
 export type ControlTarget =
-  | { action: 'control-active'; resume?: boolean }
+  | { action: 'control-active' }
   // `focus: true` raises the tab and its window; anything else drives it in
   // the background. `quiet` is the pre-v0.11 spelling, still sent so an
   // older extension (which focused unless `quiet`) stays in the background.
-  | { action: 'control-tab'; tabId: number; focus?: boolean; quiet?: boolean; resume?: boolean }
+  | { action: 'control-tab'; tabId: number; focus?: boolean; quiet?: boolean }
   | { action: 'list-tabs' }
   | { action: 'new-window'; url: string }
   | { action: 'new-tab'; url: string; windowId?: number }
@@ -159,8 +158,12 @@ function envMs(name: string, fallback: number): number {
   const raw = Number(process.env[name]);
   return Number.isFinite(raw) && raw > 0 ? raw : fallback;
 }
-/** No frame of any kind from the bound socket → terminate it. Kills half-open. */
-const LIVENESS_MS = envMs('GHAX_BRIDGE_LIVENESS_MS', 25_000);
+/**
+ * No frame of any kind from the bound socket → terminate it. Kills half-open.
+ * Four missed pings: a busy Mac can pause the browser for ~40 s, and cutting a
+ * connection that is only slow costs more than noticing a dead one late.
+ */
+const LIVENESS_MS = envMs('GHAX_BRIDGE_LIVENESS_MS', 60_000);
 /** DEGRADED → EXPIRED. Covers the ≤8s extension reconnect backoff + attach. */
 const GRACE_MS = envMs('GHAX_BRIDGE_GRACE_MS', 20_000);
 /**
@@ -190,7 +193,7 @@ export const BRIDGE_PORT_RANGE = 40;
 export interface BridgeOptions {
   /** DEGRADED → EXPIRED window. Defaults to GHAX_BRIDGE_GRACE_MS or 20s. */
   graceMs?: number;
-  /** Silence before a bound socket is terminated. Default 25s. */
+  /** Silence before a bound socket is terminated. Default 60s. */
   livenessMs?: number;
   /**
    * An already-listening server to adopt instead of binding one. Set by
@@ -428,6 +431,8 @@ export class Bridge extends EventEmitter {
   private readonly log: (msg: string) => void;
   private readonly graceMs: number;
   private readonly livenessMs: number;
+  private readonly livenessEveryMs: number;
+  private lastLivenessCheck = Date.now();
   private readonly pairCode: string | null;
   private readonly nativeNonce: string | null;
   // Timestamps of failed pairing attempts in a rolling window, used to throttle
@@ -472,10 +477,8 @@ export class Bridge extends EventEmitter {
     this.port = port;
     this.wss.on('connection', (ws) => this.handleConnection(ws));
     this.wss.on('error', (err) => this.log(`bridge: server error: ${String(err)}`));
-    this.livenessTimer = setInterval(
-      () => this.checkLiveness(),
-      Math.max(50, Math.floor(this.livenessMs / 5)),
-    );
+    this.livenessEveryMs = Math.max(50, Math.floor(this.livenessMs / 5));
+    this.livenessTimer = setInterval(() => this.checkLiveness(), this.livenessEveryMs);
     this.livenessTimer.unref?.();
   }
 
@@ -745,7 +748,6 @@ export class Bridge extends EventEmitter {
     const peer = this.registry.forSocket(ws);
     if (!peer || peer.ws !== ws) return; // stale/superseded socket — no-op
     peer.ws = null;
-    peer.pinnedAlias = null;
     const session = this.bound.get(peer.instanceId);
     if (!session) {
       // A parked peer went away. Pure bookkeeping; no session is affected.
@@ -809,9 +811,16 @@ export class Bridge extends EventEmitter {
   }
 
   private checkLiveness(): void {
+    // A late check means this process was paused too (busy Mac, sleep): pings may
+    // be waiting unread, so that time does not count as the browser's silence.
+    const now = Date.now();
+    const late = now - this.lastLivenessCheck - this.livenessEveryMs;
+    this.lastLivenessCheck = now;
+    const paused = late > this.livenessEveryMs ? late : 0;
     for (const session of this.bound.values()) {
       const peer = this.peerOf(session);
       if (session.state !== 'BOUND' || !peer?.ws) continue;
+      if (paused) peer.lastFrameAt = Math.min(now, peer.lastFrameAt + paused);
       if (Date.now() - peer.lastFrameAt <= this.livenessMs) continue;
       // Nothing — not even a ping — for LIVENESS_MS. The socket is half-open;
       // terminate so `close` fires deterministically instead of hanging.
@@ -1213,7 +1222,7 @@ export class Bridge extends EventEmitter {
   private async resumeSequence(session: PeerSession, wasInterrupted: boolean): Promise<void> {
     try {
       if (session.desiredControl && session.desiredControl.action !== 'stop') {
-        await this.sendControl({ ...session.desiredControl, resume: true } as ControlTarget, CONTROL_TIMEOUT_MS, { peer: session.instanceId });
+        await this.sendControl(session.desiredControl, CONTROL_TIMEOUT_MS, { peer: session.instanceId });
       }
       this.emit('resumed', wasInterrupted, session.instanceId);
       for (const w of session.resumeWaiters.splice(0)) w.resolve();
@@ -1586,8 +1595,8 @@ export class Bridge extends EventEmitter {
   private recordDesired(session: PeerSession | null, target: ControlTarget): void {
     let next: ControlTarget | null | undefined;
     if (target.action === 'stop') next = null;
-    else if (target.action === 'control-active') next = { action: 'control-active' };
-    else if (target.action === 'control-tab') next = { action: 'control-tab', tabId: target.tabId, focus: false, quiet: true };
+    else if (target.action === 'control-active') next = target;
+    else if (target.action === 'control-tab') next = { ...target, focus: false, quiet: true };
     if (next === undefined) return;
     if (session) session.desiredControl = next;
     else this.initialDesiredControl = next;

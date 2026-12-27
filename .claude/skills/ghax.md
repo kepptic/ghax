@@ -182,9 +182,13 @@ unpacked extension for dev work.
 Rules and caveats:
 
 - **Never point CDP at the real profile and never give the daily-driver
-  Edge a `--user-data-dir` it didn't have.** The real Edge stays
-  flag-free; CDP scratch instances are always separate. (Real-session
-  work goes through the bridge in Lane 1, not CDP.)
+  Edge a `--user-data-dir` it didn't have.** CDP scratch instances are
+  always separate. (Real-session work goes through the bridge in Lane 1,
+  not CDP.) The one option the real Edge starts with is
+  `--disable-renderer-backgrounding`, which keeps hidden pages and the bridge
+  extension running when the Mac is overloaded. If the bridge stalls, check it
+  is there (`ps -Ao command | grep "MacOS/Microsoft Edge "`). It needs a
+  restart of Edge to change: ask the user first, always.
 - **Launching a new CDP instance requires user approval** — it spawns a
   visible second browser. Ask unless told otherwise. (The bridge, by
   contrast, drives the browser they already have.)
@@ -300,7 +304,7 @@ ghax tab '#2'                            # row 2 of the last `tabs` (refused if 
 ghax tab edge-work:42                    # full id: <brand>-<profile>:<chrome tab id> on the bridge
 ghax tab 42                              # only if exactly one tab has id 42, else refused
 ghax tab '#2' --focus                    # also raise it (default: background, no focus)
-ghax new-tab https://example.com         # now yours, no focus taken; bridge on macOS: in ghax's own small window (a hidden tab stalls on a busy Mac)
+ghax new-tab https://example.com         # background tab in the current window, now yours
 ghax close-tab                           # close my tab when done (window.close() is ignored); no active tab after
 ghax close-tab '#3' --force              # a tab I didn't open needs --force; another agent's is always refused
 ghax goto https://example.com
@@ -468,7 +472,7 @@ window forward: the user keeps working in their own tabs while you drive yours.
   the only way in is a click that opens a new tab, say so before you click.
 - Don't open URLs with `open -a`/`open <url>` from the shell: that raises the browser.
 - Before `new-tab`, select a tab in the right browser/profile (`ghax tab '#n'`): new
-  tabs open in that browser and profile. With several profiles bound (`--browser
+  tabs land in the current tab's window. With several profiles bound (`--browser
   all`), check `ghax tabs` shows the profile you need (e.g. `DAG Tech`) on your row.
 
 ### Pre-flight: a window, your own tab, then work (enforced, G 2026-11-13)
@@ -496,7 +500,7 @@ ghax eval 'navigator.userAgent.includes("Edg/")'   # must print true
 
 # 3. Your own tab, in the DAG Tech profile, never someone else's.
 ghax tabs              # pick a row whose profile is "DAG Tech" (any controlledBy) to anchor the window
-ghax tab '#n'          # anchors new tabs to that row's profile; does NOT claim it for work
+ghax tab '#n'          # anchors new tabs to that row's window; does NOT claim it for work
 ghax new-tab <url>     # background tab: this is the only tab you work in
 ```
 

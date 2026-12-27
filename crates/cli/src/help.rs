@@ -5,7 +5,7 @@ pub const HELP: &str = r#"ghax — attach to your real Chrome/Edge via CDP and d
 
 Connection:
   attach [--port <n>] [--browser edge|edge-beta|chrome|chromium|brave|arc] [--launch]
-  attach --extension [--control-active] [--browser <browser|label|profile|brand:profile>] [--pair[=code]]
+  attach --extension [--control-active] [--browser <browser|label|profile|brand:profile>] [--pair[=code]] [--timeout <ms>]
                                   # drive your REAL session via the bridge ext;
                                   #   --pair requires a code typed into the popup
                                   #   Waits GHAX_BRIDGE_SETTLE_MS (1500) after the
@@ -13,7 +13,7 @@ Connection:
                                   #   exactly one matches --browser. More than one
                                   #   exits 2 with BRIDGE_AMBIGUOUS. None matching keeps
                                   #   waiting for one to connect, then exits 2 with
-                                  #   BRIDGE_NO_CANDIDATE at the attach timeout.
+                                  #   BRIDGE_NO_CANDIDATE after --timeout (60000).
                                   #   Both list each browser seen.
                                   #   Transport: native messaging host
                                   #   (com.kepptic.ghax, set up by install-link)
@@ -98,11 +98,10 @@ Tab:
   find <url-substring>            # list tabs matching (pipe into 'tab')
   new-window [url]                # new background window, same profile
   new-tab [url] [--window <windowId>]
-                                  # new tab, never focused; becomes the tab this
-                                  #   daemon drives. Bridge on macOS: in a small
-                                  #   window of ghax's own. --window: inactive
-                                  #   tab in that window (windowId from
-                                  #   'tabs --json'; bridge only)
+                                  # new background tab in an existing window
+                                  #   (windowId from 'tabs --json'; bridge only),
+                                  #   never focused; becomes the tab this
+                                  #   daemon drives
   close-tab ['#n' | id] [--force]  # close this daemon's tab (no arg) or the
                                   #   given one; leaves no active tab. Only
                                   #   tabs opened by new-tab/new-window

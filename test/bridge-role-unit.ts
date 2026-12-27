@@ -47,7 +47,6 @@ g.chrome = {
   },
   storage: { local: area(), session: area(), onChanged: event() },
   alarms: { create: () => undefined, onAlarm: event() },
-  offscreen: { createDocument: async () => undefined },
   debugger: { attach: async () => undefined, detach: async () => undefined, sendCommand: async () => ({}), onEvent: event(), onDetach: event() },
   tabs: {
     get: async (id: number) => ({ id, active: true, windowId: 1, url: 'https://example.com/' }),
@@ -79,7 +78,7 @@ class FakeSocket {
     if (msg.type === 'hello') {
       setImmediate(() => {
         reply({ type: 'hello-ack', role: 'bound', daemonId: 'D', sessionToken: 't' });
-        setImmediate(() => reply({ type: 'control', id: 1, action: 'control-tab', tabId: 7, focus: false, resume: true }));
+        setImmediate(() => reply({ type: 'control', id: 1, action: 'control-tab', tabId: 7, focus: false }));
       });
     }
     if (msg.type === 'control-ack') { console.log(`ack ${msg.ok}${msg.ok ? '' : ` ${msg.error}`}`); onAck(); }
