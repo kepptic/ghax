@@ -150,6 +150,15 @@ before="$("$GHAX" eval 'document.cookie' 2>/dev/null || true)"
 "$GHAX" restart >/dev/null 2>&1 || true
 after="$("$GHAX" eval 'document.cookie' 2>/dev/null || true)"
 case "$before|$after" in *ghaxkeep=yes*"|"*ghaxkeep=yes*) ok "restart goes back to the same browser" ;; *) bad "restart: '$before' then '$after'" ;; esac
+# attach refuses only after the detach here (a throwaway browser is not a kept
+# Beta): restart must end up back on the browser it came from
+GHAX_STATE_FILE="$A" "$GHAX" attach --ephemeral ACME01-smoke-back --headless >/dev/null 2>&1 || true
+other="$(python3 -I -c 'import json,re,sys;print(re.search(r":(\d+)/",json.load(open(sys.argv[1]))["browserUrl"]).group(1))' "$A" || true)"
+rc=0
+said="$("$GHAX" restart --port "${other:-1}" --browser edge-beta --takeover 2>&1)" || rc=$?
+back="$("$GHAX" eval 'document.cookie' 2>/dev/null || true)"
+[ "$rc" -eq 2 ] && case "$said|$back" in *"still on the browser from before"*"|"*ghaxkeep=yes*) true ;; *) false ;; esac && ok "a refused restart goes back to its browser" || bad "refused restart: exit $rc, '$said', cookie '$back'"
+GHAX_STATE_FILE="$A" "$GHAX" detach >/dev/null 2>&1 || true
 "$GHAX" detach >/dev/null
 [ -d "$K" ] && ok "detach keeps a --data-dir profile" || bad "kept profile deleted"
 # that browser is now open with no daemon on it: only its own session gets it back

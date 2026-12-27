@@ -46,8 +46,9 @@ Connection:
          #   first free port from :9222 up, skips the bridge ports
          #   9223-9262 and never reuses a listener.
          # Refuses (exit 2) a browser another ghax daemon drives, or one whose
-         #   profile differs from --data-dir. --takeover overrides both for
-         #   a browser named with --port; it never picks one itself.
+         #   profile differs from --data-dir. --takeover shares a driven
+         #   browser named with --port or --data-dir, and with --port also
+         #   accepts another profile. It never picks a browser itself.
          # Prints the attached profile on stderr; --json adds userDataDir.
          # --capture-bodies records JSON/text response bodies (opt-in,
          #   32KB cap per body). Glob filters by URL (e.g. '*/api/*').

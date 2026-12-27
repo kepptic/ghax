@@ -14,6 +14,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `ghax restart` goes back to the browser it was on when the one you asked for is refused or fails to start. It used to leave you with no daemon.
 - `ghax <command> --help` (or `-h`) prints that command's help and runs nothing. The flag was ignored and the command ran: `ghax attach --help` attached to whatever browser it found, `ghax ship --help` would have committed and pushed. `ghax help <command>` works too, also in `ghax shell`.
 - `ghax batch --no-auto-snapshot`, `ghax chain --no-stop-on-error` and `ghax gif --keep-frames` work. They were documented and ignored.
 

@@ -189,6 +189,7 @@ fn only_a_named_or_remembered_browser_is_attached() {
         ),
         // Port 1 answers nothing.
         (&["restart", "--port", "1"], "nothing was restarted"),
+        (&["restart", "--port", "abc"], "nothing was restarted"),
     ] {
         let out = s.ghax(args);
         assert_nothing_ran(&s, args, &out);

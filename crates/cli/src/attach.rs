@@ -2552,6 +2552,11 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
                 "port".to_string(),
                 serde_json::Value::String(port.to_string()),
             );
+            // The port names it. Brave, Arc and Chromium look like Chrome over
+            // CDP, so attach would refuse the kind it was launched as.
+            if wanted != Some("edge-beta") {
+                p.flags.remove("browser");
+            }
         }
     }
     // A browser we already share stays shared.
@@ -2574,8 +2579,12 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
         eprintln!("--data-dir {d} is inside ~/.ghax/ephemeral, where profiles are deleted");
         return Ok(EXIT_NOT_ATTACHED);
     }
-    // A running browser named by port or profile must be one attach will take.
     let port = flag("port").and_then(|v| v.parse::<u16>().ok());
+    if (has("port") && port.is_none()) || (has("data-dir") && flag("data-dir").is_none()) {
+        eprintln!("--port needs a number and --data-dir a folder, so nothing was restarted");
+        return Ok(EXIT_NOT_ATTACHED);
+    }
+    // A running browser named by port or profile should be one attach will take.
     let dir = flag("data-dir").map(Path::new);
     if (port.is_some() || dir.is_some())
         && !["launch", "extension", "ephemeral"]
@@ -2583,7 +2592,7 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
             .any(|f| p.flags.contains_key(f))
     {
         let kind = flag("browser").and_then(BrowserKind::from_str);
-        let takeover = p.flags.contains_key("takeover");
+        let takeover = p.flags.get("takeover") == Some(&serde_json::Value::Bool(true));
         let running = match port {
             Some(port) => probe_cdp(port).into_iter().collect(),
             None if flag("browser") == Some("edge-beta") => vec![],
@@ -2597,12 +2606,15 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
         });
         if !usable {
             eprintln!(
-                "no running browser that fits and is free, so nothing was restarted. 'ghax attach' in another GHAX_STATE_FILE lists what is running; add --launch to start a new one"
+                "no running browser fits, or another ghax daemon drives it, so nothing was restarted. Add --takeover to share one that is driven, or --launch to start a new one"
             );
             return Ok(EXIT_NOT_ATTACHED);
         }
     }
-    if p.flags.contains_key("launch") && !p.flags.contains_key("ephemeral") {
+    if p.flags.contains_key("launch")
+        && !p.flags.contains_key("ephemeral")
+        && !p.flags.contains_key("extension")
+    {
         let dir = flag("data-dir").map(PathBuf::from).unwrap_or_else(|| {
             if flag("browser") == Some("edge-beta") {
                 beta_profile_dir()
@@ -2629,7 +2641,49 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
         }
     }
     detach_impl(cfg, false)?;
-    cmd_attach(&p, cfg)
+    let result = cmd_attach(&p, cfg);
+    // The checks above catch the usual refusals early, but only attach itself
+    // knows them all. Whatever it refused, go back to the browser we were on.
+    let back = recorded
+        .as_ref()
+        .filter(|_| same_browser && !p.flags.contains_key("ephemeral"))
+        .and_then(|st| crate::browser_owner::cdp_port_of(&st.browser_url));
+    let same_port =
+        |port: u16| p.flags.get("port").and_then(|v| v.as_str()) == Some(port.to_string().as_str());
+    match (&result, back) {
+        (Ok(EXIT_OK), _) | (_, None) => return result,
+        // The daemon itself can't start on this browser: a retry won't help.
+        (Err(_), Some(port)) if same_port(port) => return result,
+        (Err(e), _) => eprintln!("ghax: {e:#}"),
+        _ => {}
+    }
+    let port = back.unwrap_or_default();
+    let mut old = parsed.clone();
+    for f in ["browser", "data-dir", "launch", "extension", "json"] {
+        old.flags.remove(f);
+    }
+    old.flags.insert(
+        "port".to_string(),
+        serde_json::Value::String(port.to_string()),
+    );
+    // Shared before, shared again.
+    old.flags
+        .insert("takeover".to_string(), serde_json::Value::Bool(true));
+    // Same browser, not just the same port.
+    let there = probe_cdp(port).is_some_and(|ep| {
+        recorded
+            .as_ref()
+            .is_some_and(|st| st.browser_url == ep.browser_url)
+    });
+    if there && matches!(cmd_attach(&old, cfg), Ok(EXIT_OK)) {
+        eprintln!("not restarted as asked; still on the browser from before (:{port})");
+    } else {
+        eprintln!("not restarted, and the browser from before (:{port}) could not be reattached");
+    }
+    Ok(match result {
+        Ok(code) => code,
+        Err(_) => EXIT_NOT_ATTACHED,
+    })
 }
 
 // Reuse the kill shim from state.rs (already compiled in the same crate).

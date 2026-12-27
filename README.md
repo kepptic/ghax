@@ -96,8 +96,9 @@ ghax attach --launch --browser edge  # or pick explicitly
 `--launch` always starts a new browser on the first free port from :9222
 up; it never reuses one that is already listening. Plain `attach` refuses a
 browser another ghax daemon drives, or one whose profile isn't the
-`--data-dir` you passed, unless you name it with `--port` and add
-`--takeover`. Every attach prints the profile it ended up on (`userDataDir`
+`--data-dir` you passed. `--takeover` shares a driven browser you named with
+`--port` or `--data-dir`, and with `--port` also accepts another profile.
+Every attach prints the profile it ended up on (`userDataDir`
 in `--json`).
 
 ### Throwaway browsers (`--ephemeral`, macOS)
