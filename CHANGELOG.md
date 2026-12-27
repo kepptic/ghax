@@ -10,7 +10,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `ghax attach` with no browser named only goes back to a browser this state file launched or named before. Any other running browser is refused (exit 2), with its profile and the `--port` to use; in a terminal you pick from a list. `--takeover` shares a browser you named and no longer picks one. It used to take whatever it found on :9222-9230, which could be another session's signed-in browser while that session was detached.
 - An unknown flag is an error (exit 1) on every command, and nothing runs. It used to be ignored, so a mistyped `ghax ship --dryrun` shipped.
-- `ghax restart --browser <other>` alone is refused before it detaches: say which browser, for example with `--port` or `--launch`.
+- `ghax restart --browser <other>` alone is refused before it detaches (except on an `--ephemeral` browser, which it restarts as before): say which browser, for example with `--port` or `--launch`.
 
 ### Fixed
 
