@@ -169,11 +169,33 @@ fn only_a_named_or_remembered_browser_is_attached() {
         r#"{{"pid":{me},"port":1,"browserKind":"chrome","browserUrl":"{url}","cwd":"/","startedAt":"x","version":"x"}}"#
     );
     std::fs::write(s.state(), &state).unwrap();
-    let args = ["restart", "--browser", "edge", "--takeover"];
-    let out = s.ghax(&args);
-    assert_nothing_ran(&s, &args, &out);
-    assert!(text(&out).contains("Say which edge"), "{}", text(&out));
-    assert_eq!(std::fs::read_to_string(s.state()).unwrap(), state);
+    for (args, why) in [
+        (
+            &["restart", "--browser", "edge", "--takeover"][..],
+            "Say which edge",
+        ),
+        (
+            &["restart", "--data-dir", "/tmp/not-its-profile"],
+            "nothing was restarted",
+        ),
+        (
+            &[
+                "restart",
+                "--data-dir",
+                "/tmp/not-its-profile",
+                "--takeover",
+            ],
+            "nothing was restarted",
+        ),
+        // Port 1 answers nothing.
+        (&["restart", "--port", "1"], "nothing was restarted"),
+    ] {
+        let out = s.ghax(args);
+        assert_nothing_ran(&s, args, &out);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", text(&out));
+        assert!(text(&out).contains(why), "{args:?}: {}", text(&out));
+        assert_eq!(std::fs::read_to_string(s.state()).unwrap(), state);
+    }
     std::fs::remove_file(s.state()).unwrap();
 
     // Named: it goes on to start the daemon (the stub).

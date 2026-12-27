@@ -1337,6 +1337,15 @@ fn picked(line: &str, count: usize) -> Option<usize> {
     (1..=count).contains(&n).then(|| n - 1)
 }
 
+/// Provably on that profile: "couldn't tell" is no.
+fn runs_profile(ep: &CdpEndpoint, want: &Path) -> bool {
+    matches!(
+        crate::browser_owner::user_data_dir_for_port(ep.port),
+        Some(Some(have))
+            if crate::browser_owner::normalize(&have) == crate::browser_owner::normalize(want)
+    )
+}
+
 fn describe_with_profile(ep: &CdpEndpoint) -> String {
     format!(
         "{} (profile {})",
@@ -1609,14 +1618,9 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
                     .is_none_or(|k| &infer_kind_from_ua(&ep.version.user_agent) == k)
             });
         let named_profile = |ep: &CdpEndpoint| {
-            data_dir_opt.as_ref().is_some_and(|want| {
-                matches!(
-                    crate::browser_owner::user_data_dir_for_port(ep.port),
-                    Some(Some(have))
-                        if crate::browser_owner::normalize(&have)
-                            == crate::browser_owner::normalize(want)
-                )
-            })
+            data_dir_opt
+                .as_ref()
+                .is_some_and(|want| runs_profile(ep, want))
         };
         if mine.is_some() {
             endpoint = mine;
@@ -1669,7 +1673,7 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
                         })
                         .collect();
                     eprintln!(
-                        "--browser {} requested, but only {} running.\n  Pass --launch to start {}, or omit --browser to attach to a running one.",
+                        "--browser {} requested, but only {} running.\n  Pass --launch to start {}, or name a running one with --port <n>.",
                         requested.as_str(),
                         describe_list.join(", "),
                         requested.as_str(),
@@ -2569,6 +2573,34 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
     {
         eprintln!("--data-dir {d} is inside ~/.ghax/ephemeral, where profiles are deleted");
         return Ok(EXIT_NOT_ATTACHED);
+    }
+    // A running browser named by port or profile must be one attach will take.
+    let port = flag("port").and_then(|v| v.parse::<u16>().ok());
+    let dir = flag("data-dir").map(Path::new);
+    if (port.is_some() || dir.is_some())
+        && !["launch", "extension", "ephemeral"]
+            .into_iter()
+            .any(|f| p.flags.contains_key(f))
+    {
+        let kind = flag("browser").and_then(BrowserKind::from_str);
+        let takeover = p.flags.contains_key("takeover");
+        let running = match port {
+            Some(port) => probe_cdp(port).into_iter().collect(),
+            None if flag("browser") == Some("edge-beta") => vec![],
+            None => scan_cdp_ports(PORT_BASE, PORT_RANGE),
+        };
+        let usable = running.iter().any(|ep| {
+            kind.as_ref()
+                .is_none_or(|k| &infer_kind_from_ua(&ep.version.user_agent) == k)
+                && (takeover || crate::browser_owner::other_owner(cfg, ep.port).is_none())
+                && ((takeover && port.is_some()) || dir.is_none_or(|d| runs_profile(ep, d)))
+        });
+        if !usable {
+            eprintln!(
+                "no running browser that fits and is free, so nothing was restarted. 'ghax attach' in another GHAX_STATE_FILE lists what is running; add --launch to start a new one"
+            );
+            return Ok(EXIT_NOT_ATTACHED);
+        }
     }
     if p.flags.contains_key("launch") && !p.flags.contains_key("ephemeral") {
         let dir = flag("data-dir").map(PathBuf::from).unwrap_or_else(|| {
