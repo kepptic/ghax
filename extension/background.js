@@ -882,7 +882,10 @@ class BridgeConnection {
         } catch (err) {
           // A newer command moved on to another tab meanwhile: leave that alone.
           if (this.controlledTabId !== tabId) return;
-          if (isTemporarilyUnattachable(err)) this.scheduleReattach();
+          if (this.shouldRetryAttach(err)) this.scheduleReattach();
+          // Demoted or disconnected while attaching: the tab stays recorded, and
+          // the next role takes it from there.
+          else if (err?.ghaxLostTab) return;
           // A tab someone else took is still the tab this agent wants: keep it
           // recorded so commands report the conflict instead of the much less
           // useful "no tab under control".
@@ -990,7 +993,7 @@ class BridgeConnection {
     // A slow attach can outlast a switch to another tab (ROLE_WAIT_MS).
     if (!wanted()) {
       await undo();
-      throw new Error(`control of tab ${tabId} ended while attaching to it`);
+      throw Object.assign(new Error(`control of tab ${tabId} ended while attaching to it`), { ghaxLostTab: true });
     }
     this.attached = true;
     this.sessionTabId = tabId;
@@ -1096,6 +1099,11 @@ class BridgeConnection {
     this.reattachTimer = null;
   }
 
+  /** The page refuses for now, or the role left and came back during the attach. */
+  shouldRetryAttach(err) {
+    return isTemporarilyUnattachable(err) || (err?.ghaxLostTab === true && this.bridgeRole === 'bound');
+  }
+
   scheduleReattach(delay = 250) {
     if (this.reattachTimer || this.controlledTabId == null || this.attached || this.navigationInProgress) return;
     this.reattachTimer = setTimeout(async () => {
@@ -1109,8 +1117,8 @@ class BridgeConnection {
         this.reportControlled();
       } catch (err) {
         if (this.controlledTabId !== tabId) return;
-        if (isTemporarilyUnattachable(err)) this.scheduleReattach(Math.min(delay * 2, 4000));
-        else {
+        if (this.shouldRetryAttach(err)) this.scheduleReattach(Math.min(delay * 2, 4000));
+        else if (!err?.ghaxLostTab) {
           this.detachedReason = err?.message ?? String(err);
           await setStatus();
         }
@@ -1198,6 +1206,8 @@ class BridgeConnection {
     try {
       await this.ensureAttached();
     } catch (err) {
+      // A newer command moved on to another tab meanwhile: leave that alone.
+      if (this.controlledTabId !== tabId) throw err;
       // Certificate interstitials and chrome-error:// pages temporarily refuse
       // chrome.debugger.attach. Keep the tab selected and retry as it returns
       // to an attachable page instead of losing control entirely.
@@ -1211,7 +1221,11 @@ class BridgeConnection {
         // that half-happened means the two disagree about which document is
         // under control, so a `@e3` from the old page resolves against the new
         // one (CLAUDE.md invariant 3) with nothing to show that it moved.
-        await this.persistTab(previousTabId);
+        // Unless another agent took the old tab, or is closing it, meanwhile.
+        const holder = previousTabId == null
+          ? null
+          : ownerOf(previousTabId) ?? closingTabs.get(previousTabId);
+        await this.persistTab(holder && holder !== this ? null : previousTabId);
         await setStatus();
         throw err;
       }

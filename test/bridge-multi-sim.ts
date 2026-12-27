@@ -580,7 +580,7 @@ async function main(): Promise<void> {
     try {
       const ca = await ext.connect(a.port);
       const cb = await ext.connect(b.port);
-      await until(() => a.connected && b.connected, 'both daemons to bind');
+      await until(() => a.connected && b.connected && ca.role !== null && cb.role !== null, 'both daemons to bind');
       assert(ca.role === 'bound', `connection A should be bound, got ${ca.role}`);
       // The SAME instanceId reaches both daemons — each has its own registry,
       // so "one browser" must not read as "a rival to park".

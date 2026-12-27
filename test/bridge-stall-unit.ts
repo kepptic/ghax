@@ -248,4 +248,56 @@ for (const fails of [false, true]) {
   (g.chrome as any).debugger.attach = attach;
 }
 
+// 7. A switch fails late. By then the agent has moved on, or another agent has
+// taken the tab it came from: the rollback touches neither.
+for (const movedOn of [true, false]) {
+  await control('B', 'stop');
+  await control('A', 'control-tab', { tabId: 14 });
+  const { attach } = (g.chrome as any).debugger;
+  let settle: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { settle = resolve; });
+  (g.chrome as any).debugger.attach = async (t: { tabId: number }) => {
+    if (t.tabId === 7) { await gate; throw new Error('No tab with id: 7.'); }
+    return attach(t);
+  };
+  const late = control('A', 'control-tab', { tabId: 7 }, 9000);
+  await sleep(50);
+  const next = await control(movedOn ? 'A' : 'B', 'control-tab', { tabId: movedOn ? 15 : 14 });
+  settle();
+  const failed7 = (await late)?.ok === false;
+  await sleep(50);
+  const other = movedOn ? 'B' : 'A';
+  const kept = (await control(other, 'control-tab', { tabId: movedOn ? 15 : 14 }))?.ok === false;
+  check(next?.ok && failed7 && kept, movedOn ? 'a switch that fails late leaves a newer switch alone' : 'and does not take back a tab another agent has claimed');
+  (g.chrome as any).debugger.attach = attach;
+}
+
+// 8. The daemon parks this browser, or the connection drops, during a slow
+// attach: the agent still has its tab afterwards.
+for (const how of ['parked', 'reconnect']) {
+  await control('B', 'stop');
+  await control('A', 'control-tab', { tabId: 7 });
+  role('parked');
+  await sleep(50);
+  const { attach } = (g.chrome as any).debugger;
+  let settle: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { settle = resolve; });
+  let first = true;
+  (g.chrome as any).debugger.attach = async (t: { tabId: number }) => {
+    if (first) { first = false; await gate; }
+    return attach(t);
+  };
+  role('bound');
+  await sleep(50);
+  if (how === 'parked') role('parked');
+  else await reconnect();
+  await sleep(50);
+  settle();
+  await sleep(50);
+  if (how === 'parked') role('bound');
+  await sleep(600);
+  check((await cdp('A', 'DOM.getDocument'))?.error === undefined && attached.has(7), `the tab is still the agent's after a slow attach and ${how}`);
+  (g.chrome as any).debugger.attach = attach;
+}
+
 process.exit(failed ? 1 : 0);
