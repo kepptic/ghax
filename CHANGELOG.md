@@ -6,7 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-_No changes yet._
+### Fixed
+
+- `ghax <command> --help` (or `-h`) prints that command's help and runs nothing. The flag was ignored and the command ran: `ghax attach --help` attached to whatever browser it found, `ghax ship --help` would have committed and pushed. `ghax help <command>` works too.
 
 ## [0.24.3] - 2026-12-27
 ### Fixed

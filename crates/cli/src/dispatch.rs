@@ -78,7 +78,20 @@ fn switch_on(parsed: &Parsed, name: &str) -> bool {
     matches!(parsed.flags.get(name), Some(Value::Bool(true)))
 }
 
+/// `--help` or `-h` before a `--` terminator.
+fn wants_help(rest: &[String]) -> bool {
+    rest.iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--help" || a == "-h" || a.starts_with("--help="))
+}
+
 pub fn run(verb: &str, rest: &[String]) -> i32 {
+    // First, before a state file is resolved: asking for help must never run
+    // the verb. `attach --help` used to attach to whatever browser it found.
+    if wants_help(rest) {
+        print!("{}", crate::help::for_verb(verb));
+        return EXIT_OK;
+    }
     let cfg = match resolve_for_verb(verb, rest) {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -235,6 +248,17 @@ mod local_only_tests {
         assert!(!is_local_only("version", &v(&["--full"])));
         assert!(!is_local_only("tabs", &v(&[])));
         assert!(!is_local_only("status", &v(&[])));
+    }
+
+    #[test]
+    fn help_flag_is_seen_anywhere_before_the_terminator() {
+        assert!(wants_help(&v(&["--help"])));
+        assert!(wants_help(&v(&["-h"])));
+        assert!(wants_help(&v(&["sw", "abc", "--help"])));
+        assert!(wants_help(&v(&["--message", "--help"])));
+        assert!(!wants_help(&v(&[])));
+        assert!(!wants_help(&v(&["--headless"])));
+        assert!(!wants_help(&v(&["--", "--help"])));
     }
 
     #[test]

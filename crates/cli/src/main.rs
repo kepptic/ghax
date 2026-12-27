@@ -45,7 +45,11 @@ fn main() -> ExitCode {
         argv.insert(1, flag);
     }
     if argv.is_empty() || matches!(argv[0].as_str(), "--help" | "-h" | "help") {
-        print!("{}", help::HELP);
+        // `ghax help attach` is `ghax attach --help`.
+        match argv.get(1).filter(|a| !a.starts_with('-')) {
+            Some(verb) => print!("{}", help::for_verb(verb)),
+            None => print!("{}", help::HELP),
+        }
         return ExitCode::from(dispatch::EXIT_OK as u8);
     }
     if matches!(argv[0].as_str(), "--version" | "-V") {

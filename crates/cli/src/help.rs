@@ -354,6 +354,8 @@ Each call to the daemon times out after 120 s (GHAX_RPC_TIMEOUT=<seconds>,
   0 = none); verbs with their own --timeout get that plus 30 s; batch gets
   120 s per step.
 Put -- before a value that starts with a dash (ghax eval -- '--i').
+'ghax <command> --help' (or -h) prints that command's part of this text and
+  runs nothing.
 No daemon for this directory? If exactly one ghax daemon is running anywhere
   (registered in ~/.ghax/daemons/), commands use it and say so on stderr. More
   than one: the error lists each with the GHAX_STATE_FILE to set. attach never
@@ -361,3 +363,60 @@ No daemon for this directory? If exactly one ghax daemon is running anywhere
 Add --trace to any command for a one-line CDP call summary on stderr
   (count, time, heaviest methods). stdout is unchanged.
 "#;
+
+/// The part of `HELP` about one verb: each two-space-indented entry naming it,
+/// with the deeper-indented lines below. All of `HELP` when none does.
+pub fn for_verb(verb: &str) -> String {
+    let mut out = String::new();
+    let mut keep = false;
+    for line in HELP.lines() {
+        let entry = line
+            .strip_prefix("  ")
+            .filter(|l| !l.starts_with(char::is_whitespace));
+        if let Some(entry) = entry {
+            keep = names_verb(entry, verb);
+        } else if !line.starts_with(' ') {
+            keep = false;
+        }
+        if keep {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if out.is_empty() {
+        return HELP.to_string();
+    }
+    format!("{out}\nAll commands: ghax --help\n")
+}
+
+/// Whether an entry line is about `verb`: its first word, or one of the
+/// alternatives in `back | forward | reload`.
+fn names_verb(entry: &str, verb: &str) -> bool {
+    entry
+        .split(" | ")
+        .any(|alt| alt.split_whitespace().next() == Some(verb))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verb_help_has_every_entry_of_that_verb_and_no_other() {
+        let attach = for_verb("attach");
+        assert!(attach.contains("  attach [--port <n>]"));
+        assert!(attach.contains("  attach --extension"));
+        assert!(attach.contains("--capture-bodies records"));
+        assert!(!attach.contains("  status [--json]"));
+
+        let ext = for_verb("ext");
+        assert!(ext.contains("ext list") && ext.contains("ext message"));
+        assert!(!ext.contains("Real user gestures"));
+    }
+
+    #[test]
+    fn verb_help_finds_alternatives_and_falls_back_to_everything() {
+        assert!(for_verb("forward").starts_with("  back | forward | reload"));
+        assert_eq!(for_verb("no-such-verb"), HELP);
+    }
+}

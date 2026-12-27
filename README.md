@@ -414,6 +414,7 @@ The same recipe works over the bridge — swap `ghax attach` for `ghax attach --
 ```bash
 ghax --help           # full surface — authoritative
 ghax --help | less    # scroll it
+ghax attach --help    # one command's part of it; runs nothing
 ```
 
 Every verb accepts `--json` for machine-readable output. Exit codes: `0` ok, `1` usage error or failed `expect` (an `expect` that could not run, e.g. bridge disconnect, is `4`), `2` not attached, `4` CDP error, `6` `STALE_REF`, `7` `AMBIGUOUS_TARGET`, `10` build/bootstrap failure. A failure under `--json` also prints `{ok:false, error, code?, retry, hint?, exitCode?}` on stdout.

@@ -1834,6 +1834,21 @@ c('--help lists the expected verbs', async () => {
   }
 });
 
+c('<verb> --help prints that verb only and does not run it', async () => {
+  // A fresh state file: if the flag were ignored, attach would start a daemon there.
+  const state = path.join(os.tmpdir(), `ghax-smoke-help-${process.pid}.json`);
+  const env = { ...process.env, GHAX_STATE_FILE: state };
+  for (const args of [['attach', '--help'], ['attach', '-h'], ['help', 'attach']]) {
+    const r = spawnSync(ghax, args, { env, encoding: 'utf8', timeout: 60_000 });
+    const ran = fs.existsSync(state);
+    if (ran) spawnSync(ghax, ['detach'], { env, timeout: 60_000 });
+    assert(!ran, `ghax ${args.join(' ')} started a daemon`);
+    assert(r.status === 0, `ghax ${args.join(' ')} exited ${r.status}: ${r.stderr}`);
+    assert(r.stdout.includes('attach [--port <n>]'), `no attach help: ${r.stdout.slice(0, 200)}`);
+    assert(!r.stdout.includes('snapshot [-i]'), 'attach help printed other verbs');
+  }
+});
+
 c('shell mode runs piped commands in one process', async () => {
   // Pipe 3 commands through `ghax shell` stdin; confirm each ran by
   // checking the combined output contains expected markers. This also
