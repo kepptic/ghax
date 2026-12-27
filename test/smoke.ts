@@ -2763,6 +2763,27 @@ c('refs cleared on tab switch (CLAUDE.md invariant)', async () => {
   }
 });
 
+c('a tab closed from outside is not replaced by another tab', async () => {
+  const rows = async () => parseJson<Array<{ id: string; active: boolean; url: string }>>((await run(['tabs', '--json'])).stdout);
+  const before = await rows();
+  const originalId = before.find((t) => t.active)?.id ?? before[0].id;
+  const mine = parseJson<{ id: string }>((await run(['new-window', LINK_PAGE, '--json'])).stdout).id;
+  try {
+    // The browser's own endpoint, so ghax is not told.
+    await fetch(`http://127.0.0.1:${smokePort}/json/close/${mine}`);
+    for (let i = 0; i < 40 && (await rows()).some((t) => t.id === mine); i++) {
+      await new Promise((res) => setTimeout(res, 250));
+    }
+    const r = await run(['goto', 'data:text/html,<title>wrong tab</title>'], { allowFailure: true });
+    assert(r.exitCode === 4 && /is closed/.test(r.stderr), `goto should refuse: exit=${r.exitCode} ${r.stderr.slice(0, 200)}`);
+    const again = await run(['snapshot', '-i'], { allowFailure: true });
+    assert(again.exitCode === 4 && /no active tab/.test(again.stderr), `next verb should refuse too: ${again.stderr.slice(0, 200)}`);
+    assert(!(await rows()).some((t) => /wrong tab/.test(t.url)), 'another tab was navigated');
+  } finally {
+    await run(['tab', originalId], { allowFailure: true });
+  }
+});
+
 c('tab --quiet skips bringToFront', async () => {
   // Hard to assert "no focus change" deterministically, so assert the command
   // path runs cleanly and sets the active pointer.

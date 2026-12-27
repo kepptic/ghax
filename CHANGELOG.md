@@ -10,6 +10,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `ghax ext list` no longer hangs when one extension's service worker never answers. Edge Beta 160 ships such an extension, so the command always hung there. After 3 s that extension is listed with a `note` instead of its version, and the others are listed as usual. `ghax ext sw <id>` on such a worker stops after 10 s and says why.
 - Over CDP, one frozen page no longer hangs `ghax tabs`, `ghax tab`, `ghax find` and `ghax status`. Its title and window are left out after 3 s, and `ghax tabs` adds a note naming the row.
+- Over CDP, a command no longer runs on another tab when the one ghax drives was closed by you, the page or another agent. It used to move to the browser's first tab without saying so, so a `goto` or `click` could land in your tab. It now stops (exit 4) and asks you to pick a tab with `ghax tab` or open one with `ghax new-tab`.
 
 ## [0.24.4] - 2026-12-27
 ### Changed

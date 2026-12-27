@@ -16,6 +16,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --type-aware",
     "test:smoke": "tsx test/smoke.ts",
+    "test:active-page": "tsx test/active-page-unit.ts",
     "test:expect": "tsx test/expect-unit.ts",
     "test:input": "tsx test/input-unit.ts",
     "test:silent-target": "tsx test/silent-target-unit.ts",

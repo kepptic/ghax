@@ -39,7 +39,7 @@
  */
 
 import { chromium, type Browser, type BrowserContext, type Page, type Locator, type CDPSession } from 'playwright';
-import { waitForTargetPage } from './target-match';
+import { pickActivePage, waitForTargetPage } from './target-match';
 import { readManifest } from './ext-manifest';
 import { within } from './time-limit';
 import { CdpPool, type CdpTarget, type CdpTargetInfo } from './cdp-client';
@@ -175,8 +175,8 @@ interface Ctx {
   // Tab ids this daemon opened with new-tab/new-window: the only tabs
   // `close-tab` closes without --force (anything else is the user's).
   openedTabs: Set<string>;
-  // True after `close-tab` closed the active tab, until a verb picks another:
-  // stops activePage() silently falling back to some other tab.
+  // True once the active tab was closed (`close-tab`, the user, the page),
+  // until a verb picks another: activePage() never substitutes another tab.
   activeTabClosed: boolean;
   // The rows the last `ghax tabs` printed, unfiltered — what `#n` refers to.
   lastTabListing: TabIdentity[] | null;
@@ -442,20 +442,31 @@ async function activePage(ctx: Ctx): Promise<Page> {
   const pages = await allPages(ctx);
   if (pages.length === 0) throw new Error('No tabs open in attached browser.');
   if (!ctx.activePageId && ctx.activeTabClosed) throw noActiveTabError();
-  if (ctx.activePageId) {
-    for (const p of pages) {
-      const id = await pageTargetId(p);
-      if (id === ctx.activePageId) {
-        await instrumentPage(ctx, p);
-        return p;
-      }
-    }
-    // Stale pointer — fall through to first tab.
+  const wanted = ctx.activePageId || null;
+  const pick = await pickActivePage(pages, wanted, pageTargetId);
+  if (pick.kind === 'unknown') {
+    const what = wanted === null
+      ? "the browser's first tab is not answering and no tab has been chosen yet"
+      : 'a tab is not answering, so ghax cannot tell whether the one it was driving is still open';
+    throw new DaemonError(`${what}. Pick one with 'ghax tabs' and 'ghax tab <#n>', or open one with 'ghax new-tab <url>'.`, 4);
   }
-  const p = pages[0];
-  ctx.activePageId = await pageTargetId(p);
-  await instrumentPage(ctx, p);
-  return p;
+  if (pick.kind === 'gone') {
+    // Closed by the user, the page or another agent. A verb that ran at the
+    // same time may already have picked another tab: leave that choice alone.
+    if (ctx.activePageId === wanted) {
+      setActiveTab(ctx, null);
+      ctx.activeTabClosed = true;
+    }
+    throw new DaemonError("the tab ghax was driving is closed. Pick one with 'ghax tabs' and 'ghax tab <#n>', or open one with 'ghax new-tab <url>'.", 4);
+  }
+  if (wanted === null) {
+    // A tab chosen (or chosen and closed) while the first tab's id was being
+    // read wins over this default.
+    if (ctx.activePageId || ctx.activeTabClosed) return activePage(ctx);
+    setActiveTab(ctx, pick.id);
+  }
+  await instrumentPage(ctx, pick.page);
+  return pick.page;
 }
 
 // Cap concurrent body reads so a traffic burst doesn't blow memory —
