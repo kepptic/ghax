@@ -2566,7 +2566,7 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
             .as_ref()
             .and_then(|st| crate::browser_owner::cdp_port_of(&st.browser_url))
             .filter(|port| {
-                p.flags.contains_key("ephemeral")
+                was_ephemeral
                     || p.flags.get("port").and_then(|v| v.as_str()) == Some(&port.to_string())
             })
         && crate::browser_owner::other_owner(cfg, port).is_some()
@@ -2670,8 +2670,8 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
     } else {
         eprintln!("not restarted, and the browser from before (:{port}) could not be reattached");
     }
-    if result.is_err() && p.flags.contains_key("launch") {
-        eprintln!("a browser that --launch opened stays open; 'ghax attach' lists it");
+    if result.is_err() && p.flags.contains_key("launch") && !p.flags.contains_key("ephemeral") {
+        eprintln!("if --launch had already opened a browser, it is still open");
     }
     result
 }
