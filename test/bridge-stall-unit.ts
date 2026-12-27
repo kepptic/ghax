@@ -173,7 +173,12 @@ check((await closing)?.ok && count('8 removed') === 1, 'close-tab finishes');
   hang('11 remove'); // someone chose to stay
   const r = await control('A', 'close-tab', { tabId: 11 }, 9000);
   check(r?.ok === false, 'close-tab reports a tab that stays open');
-  check((await control('B', 'control-tab', { tabId: 11 }))?.ok, 'and lets others use it');
+  await control('B', 'control-tab', { tabId: 20 });
+  check((await control('B', 'control-tab', { tabId: 11 }))?.ok === false, 'it may still close, so others are refused');
+  check(attached.has(20), 'and a refused agent keeps the tab it had');
+  release('11 remove');
+  await sleep(50);
+  check(count('11 removed') === 1 && (await control('B', 'control-tab', { tabId: 11 }))?.ok, 'free once the close has settled');
 }
 
 // 4. The daemon asks for another tab than the one being restored.
@@ -196,6 +201,28 @@ for (const [attachMs, storageMs] of [[0, 1], [1, 5], [5, 1], [20, 2]] as const) 
   Object.assign((g.chrome as any).debugger, { attach, sendCommand });
   session.set = set;
 }
-await control('A', 'control-tab', { tabId: 7 });
+
+// 5. A page with another extension's frame refuses the attach, and does not
+// answer the script that removes the frame: nothing waits for it for long.
+{
+  await control('A', 'control-tab', { tabId: 7 });
+  role('parked');
+  await sleep(50);
+  const { attach } = (g.chrome as any).debugger;
+  (g.chrome as any).debugger.attach = async (t: { tabId: number }) => {
+    if (t.tabId === 7) throw new Error('Cannot access a chrome-extension:// URL of different extension');
+    return attach(t);
+  };
+  (g.chrome as any).scripting = { executeScript: () => new Promise(() => undefined) };
+  let reloaded = false;
+  (g.chrome as any).runtime.reload = () => { reloaded = true; };
+  role('bound');
+  await sleep(50);
+  check((await control('A', 'reload'))?.ok, 'reload answers at once while the page hangs');
+  await sleep(100);
+  check(reloaded, 'and reloads');
+  check((await control('A', 'list-tabs', {}, 6000))?.ok, 'list-tabs answers while the page hangs');
+  check((await control('A', 'control-tab', { tabId: 12 }, 9000))?.ok, 'another tab can be taken while the page hangs');
+}
 
 process.exit(failed ? 1 : 0);

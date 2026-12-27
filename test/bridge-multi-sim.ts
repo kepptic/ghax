@@ -1403,14 +1403,16 @@ async function main(): Promise<void> {
     assert(reg.aliasOf('aaaaaa-1') === 'edge-aaaaaa', `after the reconnect: ${reg.aliasOf('aaaaaa-1')}`);
     assert(reg.get('aaaaaa-1')!.profile === 'Acme One', 'the profile name itself is known');
 
-    // Another peer took the name while this one was away: both stay distinct.
+    // Another peer with the same name arrives while this one is away: the ids
+    // an agent still holds must not start to mean the other browser's tabs.
     hello('aaaaaa-1', { profile: 'Work' });
     assert(reg.aliasOf('aaaaaa-1') === 'edge-work', 'renamed in the popup: follows the new name');
     drop('aaaaaa-1');
     hello('bbbbbb-2', { profile: 'Work' });
-    assert(reg.aliasOf('bbbbbb-2') === 'edge-work', 'free while the first is away');
+    const other = reg.aliasOf('bbbbbb-2');
+    assert(other !== 'edge-work' && other.startsWith('edge-work-'), `reserved while the first is away: ${other}`);
     hello('aaaaaa-1', { profile: 'Work' });
-    assert(reg.aliasOf('aaaaaa-1') !== 'edge-work' && reg.aliasOf('bbbbbb-2') === 'edge-work', 'the one that is away gives way');
+    assert(reg.aliasOf('aaaaaa-1') === 'edge-work' && reg.aliasOf('bbbbbb-2') === other, 'both keep theirs');
 
     // A new browser session voids the old ids, so the name is made afresh.
     hello('cccccc-3', { profile: '' });

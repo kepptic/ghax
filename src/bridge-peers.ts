@@ -535,13 +535,14 @@ export class PeerRegistry {
   aliasOf(instanceId: string): string {
     const self = this.peers.get(instanceId);
     if (!self) return mintAliases([{ instanceId, browser: '', profile: '' }]).get(instanceId)!;
-    if (self.pinnedAlias && (self.ws !== null || !this.aliasTaken(self))) return self.pinnedAlias;
-    // Only live peers can clash: a gone one is not in the tab listings, and
-    // counting it would flip a live alias when it reconnects.
+    if (self.pinnedAlias) return self.pinnedAlias;
+    // A gone peer keeps the alias it was given: an agent may still hold tab ids
+    // with it, and they must not start to mean another browser's tabs. One that
+    // never got an alias cannot clash.
     const pinned = new Map<string, string>();
     const all = [self];
     for (const p of this.peers.values()) {
-      if (p === self || p.ws === null) continue;
+      if (p === self || (p.ws === null && !p.pinnedAlias)) continue;
       if (p.pinnedAlias) pinned.set(p.instanceId, p.pinnedAlias);
       all.push(p);
     }
@@ -551,11 +552,6 @@ export class PeerRegistry {
     ).get(instanceId)!;
     if (self.ws !== null) self.pinnedAlias = alias;
     return alias;
-  }
-
-  /** Another connected peer was given `self`'s alias while `self` was away. */
-  private aliasTaken(self: Peer): boolean {
-    return [...this.peers.values()].some((p) => p !== self && p.ws !== null && p.pinnedAlias === self.pinnedAlias);
   }
 
   private trackLookup(instanceId: string, lookup: Promise<ProfileAnswer>): void {
@@ -692,11 +688,10 @@ export class PeerRegistry {
     }
     if (autoFull) peer.autoFull = autoFull;
     // The alias is the prefix of every tab id the agent holds. It changes only
-    // when those ids are void anyway (new browser session), when someone renamed
-    // the profile in the popup, or when another peer got it meanwhile. The
-    // browser's own profile name arriving late is no reason: that made a daemon
-    // disown the tab it had opened.
-    if (restarted || labelledFull !== peer.labelledFull || this.aliasTaken(peer)) peer.pinnedAlias = null;
+    // when those ids are void anyway (new browser session) or when someone
+    // renamed the profile in the popup. The browser's own profile name arriving
+    // late is no reason: that made a daemon disown the tab it had opened.
+    if (restarted || labelledFull !== peer.labelledFull) peer.pinnedAlias = null;
     // A reconnect replaces the label outright: a cleared one stops matching.
     peer.label = label;
     peer.labelledFull = labelledFull;

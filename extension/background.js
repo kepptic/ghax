@@ -92,7 +92,13 @@ const PING_INTERVAL_MS = 15000;
 const NAVIGATION_TIMEOUT_MS = 8000;
 /** Closing a tab: a "Leave site?" prompt can hold it up. Inside the daemon's 10 s limit. */
 const REMOVE_TAB_MS = 4_000;
+/** The tab stays reserved this long: the close cannot be called back. */
+const CLOSING_MAX_MS = 30_000;
+/** A page that does not answer holds nothing up for longer than these. */
 const FOCUS_WAIT_MS = 1_000;
+const STRIP_WAIT_MS = 5_000;
+const ROLE_WAIT_MS = 4_000;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /**
  * How long a command may keep retrying a transient attach refusal.
  *
@@ -989,7 +995,7 @@ class BridgeConnection {
     // answer, and every command waits for the attach (handleMessage).
     await Promise.race([
       chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined),
-      new Promise((resolve) => setTimeout(resolve, FOCUS_WAIT_MS)),
+      sleep(FOCUS_WAIT_MS),
     ]);
   }
 
@@ -1009,12 +1015,15 @@ class BridgeConnection {
     const { ghaxStripExtensionFrames } = await chrome.storage.local.get('ghaxStripExtensionFrames');
     if (ghaxStripExtensionFrames === false) return [];
     if (!chrome.scripting?.executeScript) return [];
-    const results = await chrome.scripting.executeScript({
-      target: { tabId, allFrames: true },
-      injectImmediately: true,
-      func: stripForeignExtensionFrames,
-      args: [chrome.runtime.id],
-    });
+    const results = await Promise.race([
+      chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        injectImmediately: true,
+        func: stripForeignExtensionFrames,
+        args: [chrome.runtime.id],
+      }),
+      sleep(STRIP_WAIT_MS).then(() => []),
+    ]);
     return results.flatMap((r) => (Array.isArray(r?.result) ? r.result : []));
   }
 
@@ -1159,6 +1168,8 @@ class BridgeConnection {
     // connection exactly where it was, still driving its own tab.
     const owner = ownerOf(tabId);
     if (owner && owner !== this) throw conflictError(tabId, owner);
+    const closing = closingTabs.get(tabId);
+    if (closing && closing !== this) throw conflictError(tabId, closing);
     // Captured for the rollback below, before anything is torn down.
     const previousTabId = this.controlledTabId;
     if (this.attached && this.controlledTabId != null && this.controlledTabId !== tabId) {
@@ -1290,8 +1301,9 @@ class BridgeConnection {
     // Handshake disposition, and later promotion/demotion over the live socket
     // (so a rebind never requires a disconnect).
     if (msg.type === 'hello-ack' || msg.type === 'role') {
-      this.roleApplied = this.applyRole(msg.role, msg.sessionToken, msg.daemonId);
-      await this.roleApplied;
+      const applied = this.applyRole(msg.role, msg.sessionToken, msg.daemonId);
+      this.roleApplied = Promise.race([applied.catch(() => undefined), sleep(ROLE_WAIT_MS)]);
+      await applied;
       return;
     }
     if (msg.type === 'hello-reject') {
@@ -1302,9 +1314,10 @@ class BridgeConnection {
     // The daemon sends its first command right behind the role, and applying a
     // role takes several awaits: handled earlier, that command is refused. If
     // the socket went meanwhile, the daemon has written the command off, and
-    // running it now could repeat a click or take a tab for nobody.
+    // running it now could repeat a click or take a tab for nobody. A reload
+    // does not wait: it is the way out when something here is stuck.
     const { ws } = this;
-    await this.roleApplied?.catch(() => undefined);
+    if (msg.action !== 'reload') await this.roleApplied;
     if (this.ws !== ws || ws?.readyState !== WebSocket.OPEN) return;
 
     // Daemon → extension control channel (scriptable activation, no popup).
@@ -1388,14 +1401,17 @@ class BridgeConnection {
         // Reserved until it is gone: the steps below await, and another agent
         // must not start working in a tab that is about to close.
         closingTabs.set(tabId, this);
-        try {
+        const removed = (async () => {
           if (wasControlled) await this.stopControl();
-          await Promise.race([
-            chrome.tabs.remove(tabId),
-            new Promise((_, reject) => setTimeout(() => reject(new Error(`tab ${tabId} did not close within ${REMOVE_TAB_MS / 1000} s; its page may be asking "Leave site?"`)), REMOVE_TAB_MS)),
-          ]);
-        } finally {
-          closingTabs.delete(tabId);
+          await chrome.tabs.remove(tabId);
+        })();
+        // Until the close settles, not until we answer: it may still go through.
+        void Promise.race([removed.catch(() => undefined), sleep(CLOSING_MAX_MS)]).then(() => {
+          if (closingTabs.get(tabId) === this) closingTabs.delete(tabId);
+        });
+        const late = Symbol('late');
+        if (await Promise.race([removed, sleep(REMOVE_TAB_MS).then(() => late)]) === late) {
+          throw new Error(`tab ${tabId} did not close within ${REMOVE_TAB_MS / 1000} s and may still close; its page may be asking "Leave site?"`);
         }
         this.send({ type: 'control-ack', id, ok: true, tabId: this.controlledTabId, result: { closed: tabId } });
         return;

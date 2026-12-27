@@ -1417,6 +1417,15 @@ export class Bridge extends EventEmitter {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         session.pending.delete(id);
+        // Not even a ping (every 15 s) for a third of the liveness window: the
+        // browser is paused or gone, not slow at this one command. Same answer
+        // as a drop, so reads are replayed and a click reports its outcome as
+        // unknown; checkLiveness still decides whether to cut the socket.
+        const peer = this.peerOf(session);
+        if (peer && Date.now() - peer.lastFrameAt >= this.livenessMs / 3) {
+          reject(new BridgeInterrupted(method, session.instanceId));
+          return;
+        }
         // No reply is not "did not run": the command is on the wire, and an
         // eval's side effects (a fetch, a PATCH) land whether or not its
         // result makes it back (TASK-020).

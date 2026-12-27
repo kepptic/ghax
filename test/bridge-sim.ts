@@ -2107,6 +2107,21 @@ async function main(): Promise<void> {
     });
   });
 
+  await test('a command that times out on a silent browser counts as interrupted, on a live one it does not', async () => {
+    for (const autoPing of [false, true]) {
+      await withBridge(async (bridge, port) => {
+        const ext = new FakeExt(port, 'inst-a', 'edge', '', autoPing);
+        await ext.connect();
+        await until(() => bridge.connected, 'bind');
+        ext.swallow.add('Runtime.evaluate');
+        let caught: unknown = null;
+        await bridge.send('Runtime.evaluate', {}, LIVENESS_MS * 0.6).catch((e) => { caught = e; });
+        assert(caught instanceof BridgeInterrupted === !autoPing, `pings ${autoPing}: ${String(caught)}`);
+        assert(bridge.state === 'BOUND', `the connection itself is left alone: ${bridge.state}`);
+      });
+    }
+  });
+
   await test('liveness: a pause of this process does not count as silence', async () => {
     await withBridge(async (bridge, port) => {
       const ext = new FakeExt(port, 'inst-a', 'edge', '', /* autoPing */ false);
