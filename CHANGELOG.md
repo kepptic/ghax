@@ -8,7 +8,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- Over CDP, a command no longer runs on another tab when the one ghax drives was closed by you, the page or another agent. It used to move to the browser's first tab without saying so, so a `goto` or `click` could land in your tab. It now stops (exit 4) and asks you to pick a tab with `ghax tab` or open one with `ghax new-tab`. The bridge already worked this way.
+- Over CDP, a command no longer runs on another tab when the one ghax drives was closed by you, the page or another agent. It used to move to the browser's first tab without saying so, so a `goto` or `click` could land in your tab. It now stops (exit 4) and asks you to pick a tab with `ghax tab` or open one with `ghax new-tab`.
 
 ## [0.24.4] - 2026-12-27
 ### Changed
