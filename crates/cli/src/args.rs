@@ -154,6 +154,10 @@ pub fn parse_snapshot(argv: &[String]) -> Parsed {
         }
         i += 1;
     }
+    // The daemon knows this one by its camelCase name only.
+    if let Some(v) = flags.remove("cursor-interactive") {
+        flags.insert("cursorInteractive".to_string(), v);
+    }
     Parsed {
         positional,
         flags,
@@ -164,6 +168,15 @@ pub fn parse_snapshot(argv: &[String]) -> Parsed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_long_and_short_cursor_flag_agree() {
+        for f in ["-C", "--cursor-interactive"] {
+            let p = parse_snapshot(&v(&[f]));
+            assert_eq!(p.flags.get("cursorInteractive"), Some(&Value::Bool(true)));
+            assert_eq!(p.flags.len(), 1);
+        }
+    }
 
     fn v(xs: &[&str]) -> Vec<String> {
         xs.iter().map(|s| s.to_string()).collect()

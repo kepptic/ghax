@@ -78,7 +78,36 @@ fn switch_on(parsed: &Parsed, name: &str) -> bool {
     matches!(parsed.flags.get(name), Some(Value::Bool(true)))
 }
 
+/// `--help` or `-h` before a `--` terminator.
+fn wants_help(rest: &[String]) -> bool {
+    rest.iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--help" || a == "-h" || a.starts_with("--help="))
+}
+
 pub fn run(verb: &str, rest: &[String]) -> i32 {
+    // First, before a state file is resolved: asking for help must never run
+    // the verb. `attach --help` used to attach to whatever browser it found.
+    // `ghax help attach` is `ghax attach --help`, in the shell too.
+    if verb == "help" || wants_help(rest) {
+        let about = match verb {
+            "help" => rest.iter().find(|a| !a.starts_with('-')),
+            _ => None,
+        };
+        print!(
+            "{}",
+            crate::help::for_verb(about.map_or(verb, String::as_str))
+        );
+        return EXIT_OK;
+    }
+    if let Some(msg) = crate::flags::check(verb, rest) {
+        eprintln!("ghax: {msg}");
+        if wants_json(rest) {
+            output::print(&json!({ "ok": false, "error": msg, "retry": "safe" }), true);
+        }
+        return EXIT_USAGE;
+    }
+    let rest = &crate::flags::normalize(verb, rest)[..];
     let cfg = match resolve_for_verb(verb, rest) {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -146,8 +175,8 @@ fn wants_json(rest: &[String]) -> bool {
 /// Verbs that never talk to a daemon, so discovery (and its ambiguity /
 /// unreadable-registry errors) has no business running for them: `diff-state`
 /// compares two files on disk, and plain `version` prints the CLI banner
-/// (only `version --full` looks for a daemon). `help`/`--help`/`--version`
-/// return in main.rs before dispatch. Every other verb in `dispatch_inner`
+/// (only `version --full` looks for a daemon). `--help`/`--version`
+/// return in main.rs before dispatch, `help` at the top of `run`. Every other verb in `dispatch_inner`
 /// calls `require_daemon` or reads daemon state.
 fn is_local_only(verb: &str, rest: &[String]) -> bool {
     match verb {
@@ -235,6 +264,17 @@ mod local_only_tests {
         assert!(!is_local_only("version", &v(&["--full"])));
         assert!(!is_local_only("tabs", &v(&[])));
         assert!(!is_local_only("status", &v(&[])));
+    }
+
+    #[test]
+    fn help_flag_is_seen_anywhere_before_the_terminator() {
+        assert!(wants_help(&v(&["--help"])));
+        assert!(wants_help(&v(&["-h"])));
+        assert!(wants_help(&v(&["sw", "abc", "--help"])));
+        assert!(wants_help(&v(&["--message", "--help"])));
+        assert!(!wants_help(&v(&[])));
+        assert!(!wants_help(&v(&["--headless"])));
+        assert!(!wants_help(&v(&["--", "--help"])));
     }
 
     #[test]

@@ -143,9 +143,13 @@ it.
 
 `ghax attach` has three modes, resolved in this order:
 
-1. **Reuse** — scan ports 9222-9230 for live CDPs. If one is found,
-   attach to it. If multiple, show a picker (or the first with a
-   warning if stdin isn't a TTY).
+1. **Reuse** — `--port <n>` or `--data-dir <profile>` names a running
+   browser. Without either, scan ports 9222-9230 and go back to the one
+   this state file launched or named before (its CDP URL, which carries a
+   per-process id, is kept in `<state file>.browser`). Any other browser is
+   refused with its port and profile, or offered in a picker when stdin is
+   a TTY: a browser whose session is detached for a moment looks unowned,
+   and a bare attach once took one that way.
 2. **Launch** — with `--launch`, spawn the requested browser kind with
    `--remote-debugging-port=<first free port in 9222-9230>`. Optional
    `--headless` adds `--headless=new` (the only headless mode that

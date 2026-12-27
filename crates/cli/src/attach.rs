@@ -439,13 +439,14 @@ fn launch_instructions(port: u16, browsers: &[BrowserBinary]) -> String {
             ));
             lines.push(String::new());
         }
+        lines.push(format!("Then: ghax attach --port {port}"));
         lines.join("\n")
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = browsers; // silence unused warning on non-mac
         format!(
-            "No running browser on :{port}. NOTE: Edge 150+/Chrome 136+ ignore --remote-debugging-port on the default profile, so relaunching your normal browser with only that flag will NOT work. Recommended: 'ghax attach --launch [--browser edge|chrome]'. Manual alternative: launch with both --remote-debugging-port={port} and --user-data-dir=\"$HOME/.ghax/<kind>-profile\"."
+            "No running browser on :{port}. NOTE: Edge 150+/Chrome 136+ ignore --remote-debugging-port on the default profile, so relaunching your normal browser with only that flag will NOT work. Recommended: 'ghax attach --launch [--browser edge|chrome]'. Manual alternative: launch with both --remote-debugging-port={port} and --user-data-dir=\"$HOME/.ghax/<kind>-profile\", then 'ghax attach --port {port}'."
         )
     }
 }
@@ -1312,62 +1313,45 @@ const SOURCE_MAP_VERSION: &str = "^0.8.0";
 const WS_VERSION: &str = "^8.22.0";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// pickEndpoint — mirrors `pickEndpoint` in cli.ts
+// Choosing a browser that is already running
 // ─────────────────────────────────────────────────────────────────────────────
 
-fn pick_endpoint(endpoints: Vec<CdpEndpoint>, prefer_kind: Option<&BrowserKind>) -> CdpEndpoint {
-    let mut endpoints = endpoints;
-
-    // Preference filter first.
-    if let Some(kind) = prefer_kind {
-        let matching: Vec<CdpEndpoint> = endpoints
-            .iter()
-            .filter(|ep| &infer_kind_from_ua(&ep.version.user_agent) == kind)
-            .cloned()
-            .collect();
-        if matching.len() == 1 {
-            return matching.into_iter().next().unwrap();
-        }
-        if matching.len() > 1 {
-            endpoints = matching;
-        }
-    }
-
-    // Check if stdin is a TTY.
-    let is_tty = io::stdin().is_terminal();
-
-    if !is_tty {
-        // Non-interactive: print note to stderr, return first.
-        let descriptions: Vec<String> = endpoints.iter().map(describe_endpoint).collect();
-        eprintln!(
-            "Found {} CDPs: {}.",
-            endpoints.len(),
-            descriptions.join(", ")
-        );
-        eprintln!(
-            "  using {} (pass --port to override)",
-            describe_endpoint(&endpoints[0])
-        );
-        return endpoints.into_iter().next().unwrap();
-    }
-
-    // Interactive picker.
-    println!("Found {} CDP endpoints:", endpoints.len());
+/// Ask in a terminal. Anything but a listed number means none: the browsers
+/// here belong to someone else until the user says otherwise.
+fn pick_endpoint(mut endpoints: Vec<CdpEndpoint>) -> Option<CdpEndpoint> {
+    println!("Running browsers, none started from here:");
     for (i, ep) in endpoints.iter().enumerate() {
-        println!("  [{}] {}", i + 1, describe_endpoint(ep));
+        println!("  [{}] {}", i + 1, describe_with_profile(ep));
     }
-    print!("Choose [1-{}] (default 1): ", endpoints.len());
+    print!("Attach to [1-{}] (Enter = none): ", endpoints.len());
     let _ = io::stdout().flush();
-
     let mut line = String::new();
     let _ = io::stdin().read_line(&mut line);
-    if let Ok(n) = line.trim().parse::<usize>()
-        && n >= 1
-        && n <= endpoints.len()
-    {
-        return endpoints.swap_remove(n - 1);
-    }
-    endpoints.into_iter().next().unwrap()
+    let n = picked(&line, endpoints.len())?;
+    Some(endpoints.swap_remove(n))
+}
+
+/// Index for a 1-based answer.
+fn picked(line: &str, count: usize) -> Option<usize> {
+    let n: usize = line.trim().parse().ok()?;
+    (1..=count).contains(&n).then(|| n - 1)
+}
+
+/// Provably on that profile: "couldn't tell" is no.
+fn runs_profile(ep: &CdpEndpoint, want: &Path) -> bool {
+    matches!(
+        crate::browser_owner::user_data_dir_for_port(ep.port),
+        Some(Some(have))
+            if crate::browser_owner::normalize(&have) == crate::browser_owner::normalize(want)
+    )
+}
+
+fn describe_with_profile(ep: &CdpEndpoint) -> String {
+    format!(
+        "{} (profile {})",
+        describe_endpoint(ep),
+        crate::browser_owner::describe(&crate::browser_owner::user_data_dir_for_port(ep.port))
+    )
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1616,22 +1600,53 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
         if let Some(ref kind) = browser_opt {
             found.retain(|ep| &infer_kind_from_ua(&ep.version.user_agent) == kind);
         }
-        // Scanning: prefer browsers nobody else drives. If that leaves none,
-        // keep the full list so the guard below names the owner.
-        if !takeover && found.len() > 1 {
-            let free: Vec<CdpEndpoint> = found
-                .iter()
-                .filter(|ep| crate::browser_owner::other_owner(cfg, ep.port).is_none())
-                .cloned()
-                .collect();
-            if !free.is_empty() {
-                found = free;
+        // A running browser is somebody's: a session that is detached for a
+        // moment looks the same as nobody. On 2026-12-27 a bare attach took
+        // another session's signed-in browser that way. So only go back to
+        // one this state file launched or named before; anything else has to
+        // be named.
+        // Its port is asked directly: `--launch` also uses ports past the scan.
+        let mine = crate::browser_owner::remembered(cfg)
+            .filter(|_| data_dir_opt.is_none())
+            .and_then(|url| {
+                let ep = probe_cdp(crate::browser_owner::cdp_port_of(&url)?)?;
+                (ep.browser_url == url).then_some(ep)
+            })
+            .filter(|ep| {
+                browser_opt
+                    .as_ref()
+                    .is_none_or(|k| &infer_kind_from_ua(&ep.version.user_agent) == k)
+            });
+        let named_profile = |ep: &CdpEndpoint| {
+            data_dir_opt
+                .as_ref()
+                .is_some_and(|want| runs_profile(ep, want))
+        };
+        if mine.is_some() {
+            endpoint = mine;
+        } else if let Some(i) = found.iter().position(named_profile) {
+            endpoint = Some(found.swap_remove(i));
+        } else if !found.is_empty() {
+            if io::stdin().is_terminal() && data_dir_opt.is_none() {
+                endpoint = pick_endpoint(found);
+                if endpoint.is_none() {
+                    eprintln!("not attached");
+                    return Ok(EXIT_NOT_ATTACHED);
+                }
+            } else {
+                eprintln!(
+                    "refusing to attach: say which browser. None of these was started from here, so it may be another session's or yours:"
+                );
+                for ep in &found {
+                    eprintln!(
+                        "  {}\n    ghax attach --port {}",
+                        describe_with_profile(ep),
+                        ep.port
+                    );
+                }
+                eprintln!("For a browser of your own: ghax attach --launch");
+                return Ok(EXIT_NOT_ATTACHED);
             }
-        }
-        if found.len() == 1 {
-            endpoint = found.into_iter().next();
-        } else if found.len() > 1 {
-            endpoint = Some(pick_endpoint(found, browser_opt.as_ref()));
         }
     }
 
@@ -1658,7 +1673,7 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
                         })
                         .collect();
                     eprintln!(
-                        "--browser {} requested, but only {} running.\n  Pass --launch to start {}, or omit --browser to attach to a running one.",
+                        "--browser {} requested, but only {} running.\n  Pass --launch to start {}, or name a running one with --port <n>.",
                         requested.as_str(),
                         describe_list.join(", "),
                         requested.as_str(),
@@ -1906,6 +1921,7 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
             return Err(e);
         }
     };
+    crate::browser_owner::remember(cfg, &ep.browser_url);
     // This daemon now drives the instance: its detach closes it.
     if let Some(dir) = ephemeral_dir.as_ref() {
         crate::ephemeral::adopt(dir, cfg);
@@ -2476,6 +2492,7 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
     } else {
         crate::ephemeral::label_for_state(cfg)
     };
+    let was_ephemeral = label.is_some();
     if let Some(label) = label {
         if ["data-dir", "load-extension", "extension"]
             .into_iter()
@@ -2513,7 +2530,18 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
             eprintln!("this daemon doesn't drive Edge Beta; add --launch or --port <n>");
             return Ok(EXIT_NOT_ATTACHED);
         }
-        // Naming a different browser keeps the scan.
+        // A different browser has to be named, and refusing after the detach
+        // would leave this one with no daemon.
+        if let Some(w) = wanted
+            && w != "edge-beta"
+            && w != st.browser_kind
+        {
+            eprintln!(
+                "this daemon drives {}, not {w}. Say which {w}: add --port <n>, or --launch for a new one",
+                st.browser_kind
+            );
+            return Ok(EXIT_NOT_ATTACHED);
+        }
         if wanted.is_none_or(|w| w == "edge-beta" || w == st.browser_kind) {
             if !same_browser {
                 eprintln!(
@@ -2525,6 +2553,11 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
                 "port".to_string(),
                 serde_json::Value::String(port.to_string()),
             );
+            // The port names it. Brave, Arc and Chromium look like Chrome over
+            // CDP, so attach would refuse the kind it was launched as.
+            if wanted != Some("edge-beta") {
+                p.flags.remove("browser");
+            }
         }
     }
     // A browser we already share stays shared.
@@ -2533,8 +2566,10 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
             .as_ref()
             .and_then(|st| crate::browser_owner::cdp_port_of(&st.browser_url))
             .filter(|port| {
-                p.flags.contains_key("ephemeral")
-                    || p.flags.get("port").and_then(|v| v.as_str()) == Some(&port.to_string())
+                // With --ephemeral, --port is where a new one would listen.
+                was_ephemeral
+                    || (!has("ephemeral")
+                        && p.flags.get("port").and_then(|v| v.as_str()) == Some(&port.to_string()))
             })
         && crate::browser_owner::other_owner(cfg, port).is_some()
     {
@@ -2547,7 +2582,42 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
         eprintln!("--data-dir {d} is inside ~/.ghax/ephemeral, where profiles are deleted");
         return Ok(EXIT_NOT_ATTACHED);
     }
-    if p.flags.contains_key("launch") && !p.flags.contains_key("ephemeral") {
+    let port = flag("port").and_then(|v| v.parse::<u16>().ok());
+    if (has("port") && port.is_none()) || (has("data-dir") && flag("data-dir").is_none()) {
+        eprintln!("--port needs a number and --data-dir a folder, so nothing was restarted");
+        return Ok(EXIT_NOT_ATTACHED);
+    }
+    // A running browser named by port or profile should be one attach will take.
+    let dir = flag("data-dir").map(Path::new);
+    if (port.is_some() || dir.is_some())
+        && !["launch", "extension", "ephemeral"]
+            .into_iter()
+            .any(|f| p.flags.contains_key(f))
+    {
+        let kind = flag("browser").and_then(BrowserKind::from_str);
+        let takeover = p.flags.get("takeover") == Some(&serde_json::Value::Bool(true));
+        let running = match port {
+            Some(port) => probe_cdp(port).into_iter().collect(),
+            None if flag("browser") == Some("edge-beta") => vec![],
+            None => scan_cdp_ports(PORT_BASE, PORT_RANGE),
+        };
+        let usable = running.iter().any(|ep| {
+            kind.as_ref()
+                .is_none_or(|k| &infer_kind_from_ua(&ep.version.user_agent) == k)
+                && (takeover || crate::browser_owner::other_owner(cfg, ep.port).is_none())
+                && ((takeover && port.is_some()) || dir.is_none_or(|d| runs_profile(ep, d)))
+        });
+        if !usable {
+            eprintln!(
+                "no running browser fits, or another ghax daemon drives it, so nothing was restarted. Add --takeover to share one that is driven, or --launch to start a new one"
+            );
+            return Ok(EXIT_NOT_ATTACHED);
+        }
+    }
+    if p.flags.contains_key("launch")
+        && !p.flags.contains_key("ephemeral")
+        && !p.flags.contains_key("extension")
+    {
         let dir = flag("data-dir").map(PathBuf::from).unwrap_or_else(|| {
             if flag("browser") == Some("edge-beta") {
                 beta_profile_dir()
@@ -2573,8 +2643,77 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
             return Ok(EXIT_NOT_ATTACHED);
         }
     }
+    // The checks above catch the usual refusals early, but only attach itself
+    // knows them all. Whatever it refuses, go back to the browser we were on.
+    let back = recorded
+        .filter(|_| same_browser && !was_ephemeral)
+        .and_then(|st| {
+            let port = crate::browser_owner::cdp_port_of(&st.browser_url)?;
+            Some((port, st.browser_url))
+        });
+    // Asked before the detach: a session that claims the browser while we are
+    // off it must not be overridden.
+    let was_shared = back
+        .as_ref()
+        .is_some_and(|(port, _)| crate::browser_owner::other_owner(cfg, *port).is_some());
     detach_impl(cfg, false)?;
-    cmd_attach(&p, cfg)
+    let result = cmd_attach(&p, cfg);
+    let Some((port, url)) = back.filter(|_| !matches!(result, Ok(EXIT_OK))) else {
+        return result;
+    };
+    // The daemon itself can't start on this browser: a retry won't help.
+    if result.is_err()
+        && p.flags.get("port").and_then(|v| v.as_str()) == Some(port.to_string().as_str())
+    {
+        return result;
+    }
+    if reattach(parsed, cfg, port, &url, was_shared) {
+        eprintln!("not restarted as asked; still on the browser from before (:{port})");
+    } else {
+        eprintln!("not restarted, and the browser from before (:{port}) could not be reattached");
+    }
+    if result.is_err() && p.flags.contains_key("launch") && !p.flags.contains_key("ephemeral") {
+        eprintln!("if --launch had already opened a browser, it is still open");
+    }
+    result
+}
+
+/// Put the daemon back on the browser at `url` after a failed restart. True
+/// only when the state file really points at it again.
+fn reattach(parsed: &Parsed, cfg: &Config, port: u16, url: &str, was_shared: bool) -> bool {
+    // A failed `--extension` attach leaves its bridge daemon running, and
+    // attach would call that "already attached".
+    if state::read_state(cfg).is_some() && detach_impl(cfg, false).is_err() {
+        return false;
+    }
+    // Same browser, not just the same port; one slow answer is not a closed one.
+    if !(0..3).any(|_| probe_cdp(port).is_some_and(|ep| ep.browser_url == url)) {
+        return false;
+    }
+    let mut old = parsed.clone();
+    for f in [
+        "browser",
+        "data-dir",
+        "launch",
+        "extension",
+        "ephemeral",
+        "json",
+    ] {
+        old.flags.remove(f);
+    }
+    old.flags.insert(
+        "port".to_string(),
+        serde_json::Value::String(port.to_string()),
+    );
+    if was_shared {
+        old.flags
+            .insert("takeover".to_string(), serde_json::Value::Bool(true));
+    } else {
+        // --takeover was meant for the browser asked for, not for this one.
+        old.flags.remove("takeover");
+    }
+    matches!(cmd_attach(&old, cfg), Ok(EXIT_OK))
+        && state::read_state(cfg).is_some_and(|st| st.browser_url == url)
 }
 
 // Reuse the kill shim from state.rs (already compiled in the same crate).

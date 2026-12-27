@@ -14,6 +14,7 @@ mod ephemeral;
 mod expect;
 mod fetch;
 mod find_el;
+mod flags;
 mod help;
 mod http;
 mod output;
@@ -44,7 +45,7 @@ fn main() -> ExitCode {
         let flag = argv.remove(0);
         argv.insert(1, flag);
     }
-    if argv.is_empty() || matches!(argv[0].as_str(), "--help" | "-h" | "help") {
+    if argv.is_empty() || matches!(argv[0].as_str(), "--help" | "-h") {
         print!("{}", help::HELP);
         return ExitCode::from(dispatch::EXIT_OK as u8);
     }

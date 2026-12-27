@@ -15,7 +15,7 @@ It's an alternative to playwright-cli, Puppeteer, and Claude-in-Chrome for inter
 - Drive your **real logged-in session** (real auth, SSO cookies, open tabs) via the ghax bridge extension — even though Edge 150 / Chrome 136 block CDP on the default profile
 
 ```bash
-ghax attach
+ghax attach --launch
 ghax goto https://example.com
 ghax snapshot -i
 ghax click @e3
@@ -96,8 +96,10 @@ ghax attach --launch --browser edge  # or pick explicitly
 `--launch` always starts a new browser on the first free port from :9222
 up; it never reuses one that is already listening. Plain `attach` refuses a
 browser another ghax daemon drives, or one whose profile isn't the
-`--data-dir` you passed, unless you add `--takeover`. Every attach prints
-the profile it ended up on (`userDataDir` in `--json`).
+`--data-dir` you passed. `--takeover` shares a driven browser you named with
+`--port` or `--data-dir`, and with `--port` also accepts another profile.
+Every attach prints the profile it ended up on (`userDataDir`
+in `--json`).
 
 ### Throwaway browsers (`--ephemeral`, macOS)
 
@@ -155,10 +157,10 @@ chromium --remote-debugging-port=9222 --user-data-dir="$HOME/.config/chromium-gh
 google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.config/chrome-ghax" &
 ```
 
-Attach and drive:
+Attach and drive. Name a browser you started yourself by its port; `ghax attach` on its own only goes back to a browser this directory launched or named before, so it never takes over one that belongs to another session:
 
 ```bash
-ghax attach
+ghax attach --port 9222
 ghax tabs
 ghax goto https://example.com
 ghax snapshot -i
@@ -198,7 +200,7 @@ Full methodology, per-operation breakdowns, and reproduction steps: [docs/BENCHM
 | Mode | How | When |
 |------|-----|------|
 | **Scratch profile** | `ghax attach --launch` (add `--headless` for no window) | Default. Fresh instance, reproducible environments, CI-style runs. |
-| **Dedicated profile** | Launch with `--remote-debugging-port=9222` **and** `--user-data-dir=<persistent path>`, then `ghax attach` | A reusable automation profile that accumulates logins/state across sessions. |
+| **Dedicated profile** | Launch with `--remote-debugging-port=9222` **and** `--user-data-dir=<persistent path>`, then `ghax attach --port 9222` | A reusable automation profile that accumulates logins/state across sessions. |
 | **Real session (bridge)** | `ghax attach --extension` — the ghax bridge extension relays CDP from your real profile | Your actual logged-in browser: real auth, SSO cookies, open tabs. CDP can't reach the default profile since Edge 150 / Chrome 136 — the bridge is how. |
 
 ### Real session via the ghax bridge (experimental, v0.5+)
@@ -391,11 +393,11 @@ Per-agent state files let multiple agents share the same browser without steppin
 
 ```bash
 # Agent A
-GHAX_STATE_FILE=/tmp/ghax-a.json ghax attach
+GHAX_STATE_FILE=/tmp/ghax-a.json ghax attach --port 9222
 GHAX_STATE_FILE=/tmp/ghax-a.json ghax new-window https://app-a.com
 
 # Agent B
-GHAX_STATE_FILE=/tmp/ghax-b.json ghax attach
+GHAX_STATE_FILE=/tmp/ghax-b.json ghax attach --port 9222 --takeover   # share it on purpose
 GHAX_STATE_FILE=/tmp/ghax-b.json ghax new-window https://app-b.com
 ```
 
@@ -414,6 +416,7 @@ The same recipe works over the bridge — swap `ghax attach` for `ghax attach --
 ```bash
 ghax --help           # full surface — authoritative
 ghax --help | less    # scroll it
+ghax attach --help    # one command's part of it; runs nothing
 ```
 
 Every verb accepts `--json` for machine-readable output. Exit codes: `0` ok, `1` usage error or failed `expect` (an `expect` that could not run, e.g. bridge disconnect, is `4`), `2` not attached, `4` CDP error, `6` `STALE_REF`, `7` `AMBIGUOUS_TARGET`, `10` build/bootstrap failure. A failure under `--json` also prints `{ok:false, error, code?, retry, hint?, exitCode?}` on stdout.
@@ -452,7 +455,7 @@ These agents read a project memory file ([`AGENTS.md`](./AGENTS.md), `.cursorrul
 
 When a task requires a browser, use the `ghax` CLI. Three patterns:
 
-1. Attach: `ghax attach` (scratch), `ghax attach --launch` (fresh instance), or `ghax attach --extension --control-active` (the user's real session via the bridge)
+1. Attach: `ghax attach --launch` (fresh instance), `ghax attach --port <n>` (a browser started for this task), or `ghax attach --extension --control-active` (the user's real session via the bridge)
 2. Snapshot-then-interact:
    `ghax snapshot -i --json` → `ghax click @e3` → `ghax fill @e5 "..."`
 3. One-round-trip batch:

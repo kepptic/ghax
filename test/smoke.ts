@@ -35,12 +35,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
 const ghax = process.env.GHAX_BIN ?? path.join(root, 'dist', 'ghax');
 
-// Unset: bare `attach` auto-scans 9222-9230 (default behaviour). Set: every
-// attach the suite runs is pinned to this port, so it can't grab another
-// agent's browser that happens to sit on a lower port.
-const smokePort = process.env.GHAX_SMOKE_PORT;
-const attachArgs = (...extra: string[]): string[] =>
-  smokePort ? ['attach', '--port', smokePort, ...extra] : ['attach', ...extra];
+// Every attach the suite runs names this port: a bare `attach` refuses a
+// browser this state file neither launched nor named before.
+const smokePort = process.env.GHAX_SMOKE_PORT ?? '9222';
+const attachArgs = (...extra: string[]): string[] => ['attach', '--port', smokePort, ...extra];
 
 if (!fs.existsSync(ghax)) {
   fail(`${ghax} missing — run 'npm run build:all' first (or set GHAX_BIN to the correct binary path)`);
@@ -198,7 +196,7 @@ c('daemon survives parent process-group teardown (setsid detach)', async () => {
   const stateFile = `/tmp/ghax-smoke-setsid-${process.pid}.json`;
   const env: NodeJS.ProcessEnv = { ...process.env, GHAX_STATE_FILE: stateFile };
   try {
-    const proc = spawn(ghax, ['attach', '--port', smokePort ?? '9222', '--takeover'], {
+    const proc = spawn(ghax, ['attach', '--port', smokePort, '--takeover'], {
       env,
       detached: true, // child becomes a new session/group leader: pgid === pid
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -239,7 +237,7 @@ const suitePort = (): string => {
   const out = spawnSync(ghax, ['status', '--json'], { encoding: 'utf-8' }).stdout;
   const url = parseJson<{ browserUrl?: string }>(out).browserUrl ?? '';
   const m = /127\.0\.0\.1:(\d+)/.exec(url);
-  return m ? m[1] : (smokePort ?? '9222');
+  return m ? m[1] : (smokePort);
 };
 
 c('attach refuses a browser another daemon drives (TASK-021)', async () => {
@@ -1834,6 +1832,21 @@ c('--help lists the expected verbs', async () => {
   }
 });
 
+c('<verb> --help prints that verb only and does not run it', async () => {
+  // A fresh state file: if the flag were ignored, attach would start a daemon there.
+  const state = path.join(os.tmpdir(), `ghax-smoke-help-${process.pid}.json`);
+  const env = { ...process.env, GHAX_STATE_FILE: state };
+  for (const args of [['attach', '--help'], ['attach', '-h'], ['help', 'attach']]) {
+    const r = spawnSync(ghax, args, { env, encoding: 'utf8', timeout: 60_000 });
+    const ran = fs.existsSync(state);
+    if (ran) spawnSync(ghax, ['detach'], { env, timeout: 60_000 });
+    assert(!ran, `ghax ${args.join(' ')} started a daemon`);
+    assert(r.status === 0, `ghax ${args.join(' ')} exited ${r.status}: ${r.stderr}`);
+    assert(r.stdout.includes('attach [--port <n>]'), `no attach help: ${r.stdout.slice(0, 200)}`);
+    assert(!r.stdout.includes('snapshot [-i]'), 'attach help printed other verbs');
+  }
+});
+
 c('shell mode runs piped commands in one process', async () => {
   // Pipe 3 commands through `ghax shell` stdin; confirm each ran by
   // checking the combined output contains expected markers. This also
@@ -2168,11 +2181,8 @@ c('attach --browser <kind> reports the kind-mismatch clearly', async () => {
   try {
     const r = await run(attachArgs('--browser', 'chromium'), { allowFailure: true });
     const out = r.stderr + r.stdout;
-    // With GHAX_SMOKE_PORT pinned, the filtered scan finds nothing on that
-    // port and the CLI prints the generic launch instructions instead.
     assert(
-      /only .* on :\d+ running|--browser chromium requested/i.test(out) ||
-        (smokePort && /No running browser found on CDP port/.test(out)),
+      /No running browser found on CDP port/.test(out),
       `expected kind-mismatch error, got: ${out.slice(0, 300)}`,
     );
     assert(r.exitCode !== 0, 'kind-mismatch attach should exit non-zero');

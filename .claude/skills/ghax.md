@@ -273,7 +273,10 @@ ghax attach --browser edge-beta --port <n>   # reattach while it is open
 
 ```bash
 # Connect — CDP (scratch profile)
-ghax attach                              # reuses running browser on :9222
+ghax attach                              # back to the browser this state file launched or named
+                                         #   before; any other running browser is refused (exit 2)
+ghax attach --port 9222                  # name a running browser. Only one you or the user started
+                                         #   for this work: check the profile it prints
 ghax attach --launch --browser edge      # launches a scratch-profile Edge
 ghax attach --launch --load-extension ./my-ext --data-dir /tmp/dev-profile
                                          # launch with an unpacked extension

@@ -109,11 +109,11 @@ tab=$(ghax new-window https://target.com --json | jq -r .id)
 
 ```bash
 # Agent A (Setsail work)
-GHAX_STATE_FILE=/tmp/ghax-setsail.json ghax attach
+GHAX_STATE_FILE=/tmp/ghax-setsail.json ghax attach --port 9222
 GHAX_STATE_FILE=/tmp/ghax-setsail.json ghax new-window https://setsail.app
 
 # Agent B (Conduit work)
-GHAX_STATE_FILE=/tmp/ghax-conduit.json ghax attach
+GHAX_STATE_FILE=/tmp/ghax-conduit.json ghax attach --port 9222 --takeover
 GHAX_STATE_FILE=/tmp/ghax-conduit.json ghax new-window https://conduit-dash.dagtech.com
 ```
 

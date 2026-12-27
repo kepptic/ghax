@@ -23,7 +23,12 @@ Connection:
          [--headless] [--load-extension <path>] [--data-dir <path>]
          [--capture-bodies[=<url-glob>]] [--verbose] [--name <label>]
          [--takeover] [--ephemeral [<label>]] [--json]
-         # Without --port, scans :9222-9230. Multiple running → picker.
+         [--downloads-dir <path>] [--bridge-port <n>]
+         # Name the browser: --port <n>, --data-dir <its profile>, or --launch
+         #   for a new one. Without any, scans :9222-9230 and goes back to the
+         #   browser this state file launched or named before. Any other is
+         #   refused (exit 2) with its port and profile; in a terminal you
+         #   pick from the list.
          # --ephemeral (macOS, Microsoft Edge Beta): a throwaway browser on a
          #   fresh profile in ~/.ghax/ephemeral/<label>-<random> (0700).
          #   Tabs and windows of one label share cookies; labels share
@@ -41,7 +46,9 @@ Connection:
          #   first free port from :9222 up, skips the bridge ports
          #   9223-9262 and never reuses a listener.
          # Refuses (exit 2) a browser another ghax daemon drives, or one whose
-         #   profile differs from --data-dir. --takeover overrides both.
+         #   profile differs from --data-dir. --takeover shares a driven
+         #   browser named with --port or --data-dir, and with --port also
+         #   accepts another profile. It never picks a browser itself.
          # Prints the attached profile on stderr; --json adds userDataDir.
          # --capture-bodies records JSON/text response bodies (opt-in,
          #   32KB cap per body). Glob filters by URL (e.g. '*/api/*').
@@ -235,6 +242,7 @@ Logs:
          # --source-maps resolves bundled stack frames to original sources
   network [--pattern <re>] [--status 4xx|500|400-499] [--last N] [--since <epoch-ms>] [--har <path>] [--tab <#n|id>] [--all]
          # bridge mode: same tab scoping as console (and --follow caveat)
+  downloads [--last N]        # files this browser saved since attach
   cookies [--domain <d>] [--url <u>] [--all] [--values] [--has <name>]
          # Default: cookies applicable to the active tab's URL only
          #   (Playwright's own domain/path/secure applicability match).
@@ -288,16 +296,17 @@ Real user gestures:
   gesture key <key>
 
 Batch / recording:
-  chain < steps.json          (JSON array of {cmd, args?, opts?})
-  batch '<json-array>'        (one round-trip; auto re-snapshots between
+  chain [--report <path>] [--no-stop-on-error] < steps.json   (JSON array of {cmd, args?, opts?})
+  batch '<json-array>' [--report <path>] [--no-stop-on-error] [--no-auto-snapshot]
+                              (one round-trip; auto re-snapshots between
                                steps that use @e<n> refs; a step failing
                                with retry "unsafe" ends the plan even
                                with stopOnError off, chain likewise)
   record start [name]
   record stop
   record status
-  replay <file>
-  (chain, batch and replay take --report <path>: JSON of every step's ok/ms/actual)
+  replay <file> [--report <path>]
+  (--report writes JSON of every step's ok/ms/actual)
 
 Shortcuts (named, parameterised plans in ~/.ghax/shortcuts, or $GHAX_SHORTCUTS_DIR):
   shortcut save <name> <file> [--var k=default]... [--desc <text>] [--force]
@@ -335,7 +344,7 @@ Orchestrated:
      [--annotate] [--gif <out.gif>]
      [--accessibility [--tags a,b]]    # per-page axe-core summary; exit 1 on serious/critical
   profile [--duration sec] [--heap] [--extension <ext-id>]
-  accessibility [--tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa] [--url <u>] [--json]  # axe-core audit; exit 1 on serious/critical; alias: a11y
+  accessibility | a11y [--tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa] [--url <u>] [--json]  # axe-core audit; exit 1 on serious/critical
   perf [--wait <ms>]                  # Core Web Vitals + nav timing
   diff-state <before.json> <after.json>
   canary <url> [--interval 60] [--max 3600] [--out report.json] [--fail-fast]
@@ -354,6 +363,8 @@ Each call to the daemon times out after 120 s (GHAX_RPC_TIMEOUT=<seconds>,
   0 = none); verbs with their own --timeout get that plus 30 s; batch gets
   120 s per step.
 Put -- before a value that starts with a dash (ghax eval -- '--i').
+'ghax <command> --help' (or -h) prints that command's part of this text and
+  runs nothing. An unknown flag is an error (exit 1) and runs nothing.
 No daemon for this directory? If exactly one ghax daemon is running anywhere
   (registered in ~/.ghax/daemons/), commands use it and say so on stderr. More
   than one: the error lists each with the GHAX_STATE_FILE to set. attach never
@@ -361,3 +372,60 @@ No daemon for this directory? If exactly one ghax daemon is running anywhere
 Add --trace to any command for a one-line CDP call summary on stderr
   (count, time, heaviest methods). stdout is unchanged.
 "#;
+
+/// The part of `HELP` about one verb: each two-space-indented entry naming it,
+/// with the deeper-indented lines below. All of `HELP` when none does.
+pub fn for_verb(verb: &str) -> String {
+    let mut out = String::new();
+    let mut keep = false;
+    for line in HELP.lines() {
+        let entry = line
+            .strip_prefix("  ")
+            .filter(|l| !l.starts_with(char::is_whitespace));
+        if let Some(entry) = entry {
+            keep = names_verb(entry, verb);
+        } else if !line.starts_with(' ') {
+            keep = false;
+        }
+        if keep {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if out.is_empty() {
+        return HELP.to_string();
+    }
+    format!("{out}\nAll commands: ghax --help\n")
+}
+
+/// Whether an entry line is about `verb`: its first word, or one of the
+/// alternatives in `back | forward | reload`.
+fn names_verb(entry: &str, verb: &str) -> bool {
+    entry
+        .split(" | ")
+        .any(|alt| alt.split_whitespace().next() == Some(verb))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verb_help_has_every_entry_of_that_verb_and_no_other() {
+        let attach = for_verb("attach");
+        assert!(attach.contains("  attach [--port <n>]"));
+        assert!(attach.contains("  attach --extension"));
+        assert!(attach.contains("--capture-bodies records"));
+        assert!(!attach.contains("  status [--json]"));
+
+        let ext = for_verb("ext");
+        assert!(ext.contains("ext list") && ext.contains("ext message"));
+        assert!(!ext.contains("Real user gestures"));
+    }
+
+    #[test]
+    fn verb_help_finds_alternatives_and_falls_back_to_everything() {
+        assert!(for_verb("forward").starts_with("  back | forward | reload"));
+        assert_eq!(for_verb("no-such-verb"), HELP);
+    }
+}

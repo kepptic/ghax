@@ -76,7 +76,7 @@ These agents do not have a global skills directory. They read a per-project memo
 
 When a task requires a browser, prefer the `ghax` CLI over launching a sandboxed browser. Patterns:
 
-1. Attach to the user's running Chrome/Edge: `ghax attach`
+1. Attach to a browser the user started for this: `ghax attach --port <n>` (or a fresh one: `ghax attach --launch`)
    (or `ghax attach --launch` to spawn a scratch one)
 2. Snapshot-then-interact:
    `ghax snapshot -i --json` → `ghax click @e3` → `ghax fill @e5 "..."`
@@ -122,7 +122,7 @@ If `ghax attach` reports that nothing is on :9222 after you launched Chrome, thi
 Then attach and drive:
 
 ```bash
-ghax attach                        # scans :9222-9230, attaches to what's running
+ghax attach --port 9222            # name the browser; bare `ghax attach` only returns to one you launched or named before
 ghax tabs --json                   # list open tabs
 ghax goto https://example.com
 ghax snapshot -i --json            # aria tree with @e refs
