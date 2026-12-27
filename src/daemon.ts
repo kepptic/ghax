@@ -428,7 +428,10 @@ async function activePage(ctx: Ctx): Promise<Page> {
   const wanted = ctx.activePageId || null;
   const pick = await pickActivePage(pages, wanted, pageTargetId);
   if (pick.kind === 'unknown') {
-    throw new DaemonError('a tab in this browser is not answering, so ghax cannot tell which one it drives. Try again; if it keeps failing, close the stuck tab.', 4);
+    const what = wanted === null
+      ? "the browser's first tab is not answering and no tab has been chosen yet"
+      : 'a tab is not answering, so ghax cannot tell whether the one it was driving is still open';
+    throw new DaemonError(`${what}. Pick one with 'ghax tabs' and 'ghax tab <#n>', or open one with 'ghax new-tab <url>'.`, 4);
   }
   if (pick.kind === 'gone') {
     // Closed by the user, the page or another agent. A verb that ran at the
@@ -439,7 +442,12 @@ async function activePage(ctx: Ctx): Promise<Page> {
     }
     throw new DaemonError("the tab ghax was driving is closed. Pick one with 'ghax tabs' and 'ghax tab <#n>', or open one with 'ghax new-tab <url>'.", 4);
   }
-  if (wanted === null) setActiveTab(ctx, pick.id);
+  if (wanted === null) {
+    // A tab chosen (or chosen and closed) while the first tab's id was being
+    // read wins over this default.
+    if (ctx.activePageId || ctx.activeTabClosed) return activePage(ctx);
+    setActiveTab(ctx, pick.id);
+  }
   await instrumentPage(ctx, pick.page);
   return pick.page;
 }

@@ -25,6 +25,8 @@ jobs:
         run: npm run typecheck
       - name: Lint
         run: npm run lint
+      - name: Active tab unit test
+        run: npm run test:active-page
       # The build writes extension/build-info.js, which background.js imports.
       - name: Bridge extension unit tests
         run: npm run build && npm run test:bridge-role && npm run test:bridge-stall
