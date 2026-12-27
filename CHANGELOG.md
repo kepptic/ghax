@@ -6,7 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-_No changes yet._
+### Changed
+
+- **Rust dependency updates** in `Cargo.lock`, among them rustls 0.23.47, rustls-webpki 0.103.17, hyper 1.13.1 and reqwest's other TLS and HTTP crates. Versions published less than 7 days earlier were left out.
 
 ## [0.24.5] - 2026-12-27
 ### Fixed
