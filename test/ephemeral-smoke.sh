@@ -150,15 +150,50 @@ before="$("$GHAX" eval 'document.cookie' 2>/dev/null || true)"
 "$GHAX" restart >/dev/null 2>&1 || true
 after="$("$GHAX" eval 'document.cookie' 2>/dev/null || true)"
 case "$before|$after" in *ghaxkeep=yes*"|"*ghaxkeep=yes*) ok "restart goes back to the same browser" ;; *) bad "restart: '$before' then '$after'" ;; esac
-# attach refuses only after the detach here (a throwaway browser is not a kept
-# Beta): restart must end up back on the browser it came from
+# attach refuses only after the detach in all of these: restart must end up back
+# on the browser it came from. $1 = expected exit, $2 = what is tested
+goes_back() {
+  local want="$1" what="$2" rc=0 said back
+  shift 2
+  said="$("$GHAX" restart "$@" 2>&1)" || rc=$?
+  back="$("$GHAX" eval 'document.cookie' 2>/dev/null || true)"
+  [ "$rc" -eq "$want" ] && case "$said|$back" in *"still on the browser from before"*"|"*ghaxkeep=yes*) true ;; *) false ;; esac && ok "back on its browser after $what" || bad "$what: exit $rc, '$said', cookie '$back'"
+}
 GHAX_STATE_FILE="$A" "$GHAX" attach --ephemeral ACME01-smoke-back --headless >/dev/null 2>&1 || true
 other="$(python3 -I -c 'import json,re,sys;print(re.search(r":(\d+)/",json.load(open(sys.argv[1]))["browserUrl"]).group(1))' "$A" || true)"
-rc=0
-said="$("$GHAX" restart --port "${other:-1}" --browser edge-beta --takeover 2>&1)" || rc=$?
-back="$("$GHAX" eval 'document.cookie' 2>/dev/null || true)"
-[ "$rc" -eq 2 ] && case "$said|$back" in *"still on the browser from before"*"|"*ghaxkeep=yes*) true ;; *) false ;; esac && ok "a refused restart goes back to its browser" || bad "refused restart: exit $rc, '$said', cookie '$back'"
+goes_back 2 "a refused --port" --port "${other:-1}" --browser edge-beta --takeover
+goes_back 2 "a label another daemon drives" --ephemeral ACME01-smoke-back --headless
+goes_back 4 "a failed --launch" --launch --browser edge-beta --data-dir "$TMP/never" --load-extension "$TMP/no-extension" --headless
 GHAX_STATE_FILE="$A" "$GHAX" detach >/dev/null 2>&1 || true
+# a bridge no extension connects to. The stand-in opens no bridge port, so the
+# extension in the user's own browser never hears of it.
+if [ -n "${GHAX_DAEMON_BUNDLE:-}" ]; then
+  mkdir -p "$TMP/stub"
+  cat >"$TMP/stub/ghax-daemon.mjs" <<'EOF'
+import fs from 'node:fs';
+import http from 'node:http';
+if (process.env.GHAX_BRIDGE !== '1') {
+  await import(process.env.REAL_BUNDLE);
+} else {
+  const s = http.createServer((q, r) => {
+    r.setHeader('content-type', 'application/json');
+    r.end(JSON.stringify({ ok: true, connected: false }));
+    if (q.url === '/shutdown') setTimeout(() => process.exit(0), 50);
+  });
+  s.listen(0, '127.0.0.1', () => {
+    const { port } = s.address();
+    fs.writeFileSync(process.env.GHAX_STATE_FILE, JSON.stringify({ pid: process.pid, port, browserKind: 'bridge', browserUrl: 'bridge://127.0.0.1:1', cwd: '/', attachedAt: new Date().toISOString() }));
+  });
+  setTimeout(() => process.exit(0), 60000);
+}
+EOF
+  export REAL_BUNDLE="$GHAX_DAEMON_BUNDLE"
+  export GHAX_DAEMON_BUNDLE="$TMP/stub/ghax-daemon.mjs"
+  goes_back 2 "a bridge that never connects" --extension --timeout 1500
+  export GHAX_DAEMON_BUNDLE="$REAL_BUNDLE"
+else
+  echo "SKIP bridge restart (set GHAX_DAEMON_BUNDLE)"
+fi
 "$GHAX" detach >/dev/null
 [ -d "$K" ] && ok "detach keeps a --data-dir profile" || bad "kept profile deleted"
 # that browser is now open with no daemon on it: only its own session gets it back

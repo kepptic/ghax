@@ -2492,6 +2492,7 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
     } else {
         crate::ephemeral::label_for_state(cfg)
     };
+    let was_ephemeral = label.is_some();
     if let Some(label) = label {
         if ["data-dir", "load-extension", "extension"]
             .into_iter()
@@ -2640,50 +2641,77 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
             return Ok(EXIT_NOT_ATTACHED);
         }
     }
+    // The checks above catch the usual refusals early, but only attach itself
+    // knows them all. Whatever it refuses, go back to the browser we were on.
+    let back = recorded
+        .filter(|_| same_browser && !was_ephemeral)
+        .and_then(|st| {
+            let port = crate::browser_owner::cdp_port_of(&st.browser_url)?;
+            Some((port, st.browser_url))
+        });
+    // Asked before the detach: a session that claims the browser while we are
+    // off it must not be overridden.
+    let was_shared = back
+        .as_ref()
+        .is_some_and(|(port, _)| crate::browser_owner::other_owner(cfg, *port).is_some());
     detach_impl(cfg, false)?;
     let result = cmd_attach(&p, cfg);
-    // The checks above catch the usual refusals early, but only attach itself
-    // knows them all. Whatever it refused, go back to the browser we were on.
-    let back = recorded
-        .as_ref()
-        .filter(|_| same_browser && !p.flags.contains_key("ephemeral"))
-        .and_then(|st| crate::browser_owner::cdp_port_of(&st.browser_url));
-    let same_port =
-        |port: u16| p.flags.get("port").and_then(|v| v.as_str()) == Some(port.to_string().as_str());
-    match (&result, back) {
-        (Ok(EXIT_OK), _) | (_, None) => return result,
-        // The daemon itself can't start on this browser: a retry won't help.
-        (Err(_), Some(port)) if same_port(port) => return result,
-        (Err(e), _) => eprintln!("ghax: {e:#}"),
-        _ => {}
+    let Some((port, url)) = back.filter(|_| !matches!(result, Ok(EXIT_OK))) else {
+        return result;
+    };
+    // The daemon itself can't start on this browser: a retry won't help.
+    if result.is_err()
+        && p.flags.get("port").and_then(|v| v.as_str()) == Some(port.to_string().as_str())
+    {
+        return result;
     }
-    let port = back.unwrap_or_default();
+    if reattach(parsed, cfg, port, &url, was_shared) {
+        eprintln!("not restarted as asked; still on the browser from before (:{port})");
+    } else {
+        eprintln!("not restarted, and the browser from before (:{port}) could not be reattached");
+    }
+    if result.is_err() && p.flags.contains_key("launch") {
+        eprintln!("a browser that --launch opened stays open; 'ghax attach' lists it");
+    }
+    result
+}
+
+/// Put the daemon back on the browser at `url` after a failed restart. True
+/// only when the state file really points at it again.
+fn reattach(parsed: &Parsed, cfg: &Config, port: u16, url: &str, was_shared: bool) -> bool {
+    // A failed `--extension` attach leaves its bridge daemon running, and
+    // attach would call that "already attached".
+    if state::read_state(cfg).is_some() && detach_impl(cfg, false).is_err() {
+        return false;
+    }
+    // Same browser, not just the same port; one slow answer is not a closed one.
+    if !(0..3).any(|_| probe_cdp(port).is_some_and(|ep| ep.browser_url == url)) {
+        return false;
+    }
     let mut old = parsed.clone();
-    for f in ["browser", "data-dir", "launch", "extension", "json"] {
+    for f in [
+        "browser",
+        "data-dir",
+        "launch",
+        "extension",
+        "ephemeral",
+        "json",
+    ] {
         old.flags.remove(f);
     }
     old.flags.insert(
         "port".to_string(),
         serde_json::Value::String(port.to_string()),
     );
-    // Shared before, shared again.
-    old.flags
-        .insert("takeover".to_string(), serde_json::Value::Bool(true));
-    // Same browser, not just the same port.
-    let there = probe_cdp(port).is_some_and(|ep| {
-        recorded
-            .as_ref()
-            .is_some_and(|st| st.browser_url == ep.browser_url)
-    });
-    if there && matches!(cmd_attach(&old, cfg), Ok(EXIT_OK)) {
-        eprintln!("not restarted as asked; still on the browser from before (:{port})");
+    if was_shared {
+        old.flags
+            .insert("takeover".to_string(), serde_json::Value::Bool(true));
     } else {
-        eprintln!("not restarted, and the browser from before (:{port}) could not be reattached");
+        // --takeover was meant for the browser asked for, not for this one.
+        old.flags.remove("takeover");
     }
-    Ok(match result {
-        Ok(code) => code,
-        Err(_) => EXIT_NOT_ATTACHED,
-    })
+    matches!(cmd_attach(&old, cfg), Ok(EXIT_OK))
+        && state::read_state(cfg).is_some_and(|st| st.browser_url == url)
 }
 
 // Reuse the kill shim from state.rs (already compiled in the same crate).
