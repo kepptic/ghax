@@ -8,7 +8,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - `ghax attach --extension --timeout <ms>` works. The flag was accepted and ignored: attach always gave up after 60 s, which is still the default.
-- The bridge survives a busy Mac better. The daemon cuts a silent connection after 60 s instead of 25 s, and time the daemon itself was paused does not count. A command that times out while the browser is silent is treated like a dropped connection: reads run again, a click reports that its outcome is unknown.
+- The bridge survives a busy Mac better. The daemon cuts a silent connection after 60 s instead of 25 s, and time the daemon itself was paused does not count. A page command that times out while the browser is silent is treated like a dropped connection: reads run again, a click reports that its outcome is unknown.
 - A tab id keeps its browser prefix when the bridge reconnects. The prefix could change (`edge-3f2a1b:42` to `edge-work:42`) once the profile name was known, and `ghax close-tab` then refused the agent's own tab with "was not opened by this daemon". A second profile with the same name can no longer take over the prefix of a browser that is away.
 - The first command after a reconnect is no longer refused while the extension is still taking up its role, and a command whose connection ended while it waited is dropped, not run on the next one.
 - A page that does not answer no longer holds up every other command while the extension attaches to it.

@@ -223,6 +223,29 @@ for (const [attachMs, storageMs] of [[0, 1], [1, 5], [5, 1], [20, 2]] as const) 
   check(reloaded, 'and reloads');
   check((await control('A', 'list-tabs', {}, 6000))?.ok, 'list-tabs answers while the page hangs');
   check((await control('A', 'control-tab', { tabId: 12 }, 9000))?.ok, 'another tab can be taken while the page hangs');
+  (g.chrome as any).debugger.attach = attach;
+}
+
+// 6. The attach for the role takes longer than commands wait, and settles after
+// the agent has moved on to another tab: the newer choice stands.
+for (const fails of [false, true]) {
+  await control('A', 'control-tab', { tabId: 7 });
+  role('parked');
+  await sleep(50);
+  const { attach } = (g.chrome as any).debugger;
+  let settle: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { settle = resolve; });
+  (g.chrome as any).debugger.attach = async (t: { tabId: number }) => {
+    if (t.tabId === 7) { await gate; if (fails) throw new Error('No tab with id: 7.'); }
+    return attach(t);
+  };
+  role('bound');
+  const moved = await control('A', 'control-tab', { tabId: 13 }, 9000);
+  settle();
+  await sleep(100);
+  const refused = (await control('B', 'control-tab', { tabId: 13 }))?.ok === false;
+  check(moved?.ok && refused && attached.has(13) && !attached.has(7), `a late attach that ${fails ? 'fails' : 'succeeds'} does not undo a newer switch`);
+  (g.chrome as any).debugger.attach = attach;
 }
 
 process.exit(failed ? 1 : 0);
