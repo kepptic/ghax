@@ -7,6 +7,7 @@ import { WebSocketServer } from 'ws';
 import type { AddressInfo } from 'net';
 import { CdpPool, type CdpTargetInfo } from '../src/cdp-client';
 import { readManifest } from '../src/ext-manifest';
+import { resolveTabSelector, type TabIdentity } from '../src/tab-identity';
 import { within } from '../src/time-limit';
 
 let failed = 0;
@@ -61,6 +62,18 @@ await test('within passes the answer and the original error through', async () =
   assert(await within(Promise.resolve(7), 50, 'x') === 7, 'answer');
   const err = await within(Promise.reject(new Error('boom')), 50, 'x').catch((e: Error) => e.message);
   assert(err === 'boom', `error: ${String(err)}`);
+});
+
+await test('a row listed without an id is refused, not matched to another silent tab', async () => {
+  const row = (index: number, id: string): TabIdentity => ({
+    index, id, chromeTabId: null, browser: 'Edge', profile: '—', windowId: null, url: `https://${index}.example`, title: '', active: false,
+  });
+  const last = [row(1, 'A'), row(2, ''), row(3, '')];
+  for (const current of [last, [row(1, 'A'), row(2, 'B'), row(3, 'C')]]) {
+    let said = '';
+    try { resolveTabSelector('#3', current, last); } catch (err) { said = (err as Error).message; }
+    assert(/#3 was not answering/.test(said), `expected a refusal, got: ${said || 'a match'}`);
+  }
 });
 
 pool.close();
