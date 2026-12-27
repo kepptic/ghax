@@ -14,6 +14,7 @@ mod ephemeral;
 mod expect;
 mod fetch;
 mod find_el;
+mod flags;
 mod help;
 mod http;
 mod output;
@@ -44,12 +45,8 @@ fn main() -> ExitCode {
         let flag = argv.remove(0);
         argv.insert(1, flag);
     }
-    if argv.is_empty() || matches!(argv[0].as_str(), "--help" | "-h" | "help") {
-        // `ghax help attach` is `ghax attach --help`.
-        match argv.get(1).filter(|a| !a.starts_with('-')) {
-            Some(verb) => print!("{}", help::for_verb(verb)),
-            None => print!("{}", help::HELP),
-        }
+    if argv.is_empty() || matches!(argv[0].as_str(), "--help" | "-h") {
+        print!("{}", help::HELP);
         return ExitCode::from(dispatch::EXIT_OK as u8);
     }
     if matches!(argv[0].as_str(), "--version" | "-V") {

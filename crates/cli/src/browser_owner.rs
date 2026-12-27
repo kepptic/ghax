@@ -173,6 +173,26 @@ pub fn other_owners(cfg: &Config, cdp_port: u16) -> Vec<RegistryEntry> {
     found
 }
 
+/// Where a state file's last browser is remembered. It outlives `detach`.
+fn remembered_path(cfg: &Config) -> PathBuf {
+    let mut p = cfg.state_file.clone().into_os_string();
+    p.push(".browser");
+    PathBuf::from(p)
+}
+
+/// Record the browser this state file just attached to, by launching it or by
+/// naming it. The URL has the browser's own random id, so a different browser
+/// on the same port later never matches. Failing to write only means the next
+/// bare `attach` asks for a name.
+pub fn remember(cfg: &Config, browser_url: &str) {
+    let _ = std::fs::write(remembered_path(cfg), browser_url);
+}
+
+pub fn remembered(cfg: &Config) -> Option<String> {
+    let s = std::fs::read_to_string(remembered_path(cfg)).ok()?;
+    Some(s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 /// Display form of a probed profile.
 pub fn describe(dir: &Option<Option<PathBuf>>) -> String {
     match dir {

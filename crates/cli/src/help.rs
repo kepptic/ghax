@@ -23,7 +23,12 @@ Connection:
          [--headless] [--load-extension <path>] [--data-dir <path>]
          [--capture-bodies[=<url-glob>]] [--verbose] [--name <label>]
          [--takeover] [--ephemeral [<label>]] [--json]
-         # Without --port, scans :9222-9230. Multiple running → picker.
+         [--downloads-dir <path>] [--bridge-port <n>]
+         # Name the browser: --port <n>, --data-dir <its profile>, or --launch
+         #   for a new one. Without any, scans :9222-9230 and goes back to the
+         #   browser this state file launched or named before. Any other is
+         #   refused (exit 2) with its port and profile; in a terminal you
+         #   pick from the list.
          # --ephemeral (macOS, Microsoft Edge Beta): a throwaway browser on a
          #   fresh profile in ~/.ghax/ephemeral/<label>-<random> (0700).
          #   Tabs and windows of one label share cookies; labels share
@@ -235,6 +240,7 @@ Logs:
          # --source-maps resolves bundled stack frames to original sources
   network [--pattern <re>] [--status 4xx|500|400-499] [--last N] [--since <epoch-ms>] [--har <path>] [--tab <#n|id>] [--all]
          # bridge mode: same tab scoping as console (and --follow caveat)
+  downloads [--last N]        # files this browser saved since attach
   cookies [--domain <d>] [--url <u>] [--all] [--values] [--has <name>]
          # Default: cookies applicable to the active tab's URL only
          #   (Playwright's own domain/path/secure applicability match).
@@ -288,16 +294,17 @@ Real user gestures:
   gesture key <key>
 
 Batch / recording:
-  chain < steps.json          (JSON array of {cmd, args?, opts?})
-  batch '<json-array>'        (one round-trip; auto re-snapshots between
+  chain [--report <path>] [--no-stop-on-error] < steps.json   (JSON array of {cmd, args?, opts?})
+  batch '<json-array>' [--report <path>] [--no-stop-on-error] [--no-auto-snapshot]
+                              (one round-trip; auto re-snapshots between
                                steps that use @e<n> refs; a step failing
                                with retry "unsafe" ends the plan even
                                with stopOnError off, chain likewise)
   record start [name]
   record stop
   record status
-  replay <file>
-  (chain, batch and replay take --report <path>: JSON of every step's ok/ms/actual)
+  replay <file> [--report <path>]
+  (--report writes JSON of every step's ok/ms/actual)
 
 Shortcuts (named, parameterised plans in ~/.ghax/shortcuts, or $GHAX_SHORTCUTS_DIR):
   shortcut save <name> <file> [--var k=default]... [--desc <text>] [--force]
@@ -335,7 +342,7 @@ Orchestrated:
      [--annotate] [--gif <out.gif>]
      [--accessibility [--tags a,b]]    # per-page axe-core summary; exit 1 on serious/critical
   profile [--duration sec] [--heap] [--extension <ext-id>]
-  accessibility [--tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa] [--url <u>] [--json]  # axe-core audit; exit 1 on serious/critical; alias: a11y
+  accessibility | a11y [--tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa] [--url <u>] [--json]  # axe-core audit; exit 1 on serious/critical
   perf [--wait <ms>]                  # Core Web Vitals + nav timing
   diff-state <before.json> <after.json>
   canary <url> [--interval 60] [--max 3600] [--out report.json] [--fail-fast]
@@ -355,7 +362,7 @@ Each call to the daemon times out after 120 s (GHAX_RPC_TIMEOUT=<seconds>,
   120 s per step.
 Put -- before a value that starts with a dash (ghax eval -- '--i').
 'ghax <command> --help' (or -h) prints that command's part of this text and
-  runs nothing.
+  runs nothing. An unknown flag is an error (exit 1) and runs nothing.
 No daemon for this directory? If exactly one ghax daemon is running anywhere
   (registered in ~/.ghax/daemons/), commands use it and say so on stderr. More
   than one: the error lists each with the GHAX_STATE_FILE to set. attach never

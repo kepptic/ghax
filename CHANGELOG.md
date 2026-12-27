@@ -6,9 +6,16 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `ghax attach` with no browser named only goes back to a browser this state file launched or named before. Any other running browser is refused (exit 2), with its profile and the `--port` to use; in a terminal you pick from a list. It used to take whatever it found on :9222-9230, which could be another session's signed-in browser while that session was detached.
+- An unknown flag is an error (exit 1) on every command, and nothing runs. It used to be ignored, so a mistyped `ghax ship --dryrun` shipped.
+- `ghax restart --browser <other>` needs `--port` or `--launch` too, and says so before it detaches.
+
 ### Fixed
 
-- `ghax <command> --help` (or `-h`) prints that command's help and runs nothing. The flag was ignored and the command ran: `ghax attach --help` attached to whatever browser it found, `ghax ship --help` would have committed and pushed. `ghax help <command>` works too.
+- `ghax <command> --help` (or `-h`) prints that command's help and runs nothing. The flag was ignored and the command ran: `ghax attach --help` attached to whatever browser it found, `ghax ship --help` would have committed and pushed. `ghax help <command>` works too, also in `ghax shell`.
+- `ghax batch --no-auto-snapshot`, `ghax chain --no-stop-on-error` and `ghax gif --keep-frames` work. They were documented and ignored.
 
 ## [0.24.3] - 2026-12-27
 ### Fixed

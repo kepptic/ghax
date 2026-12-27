@@ -88,9 +88,24 @@ fn wants_help(rest: &[String]) -> bool {
 pub fn run(verb: &str, rest: &[String]) -> i32 {
     // First, before a state file is resolved: asking for help must never run
     // the verb. `attach --help` used to attach to whatever browser it found.
-    if wants_help(rest) {
-        print!("{}", crate::help::for_verb(verb));
+    // `ghax help attach` is `ghax attach --help`, in the shell too.
+    if verb == "help" || wants_help(rest) {
+        let about = match verb {
+            "help" => rest.iter().find(|a| !a.starts_with('-')),
+            _ => None,
+        };
+        print!(
+            "{}",
+            crate::help::for_verb(about.map_or(verb, String::as_str))
+        );
         return EXIT_OK;
+    }
+    if let Some(msg) = crate::flags::check(verb, rest) {
+        eprintln!("ghax: {msg}");
+        if wants_json(rest) {
+            output::print(&json!({ "ok": false, "error": msg, "retry": "safe" }), true);
+        }
+        return EXIT_USAGE;
     }
     let cfg = match resolve_for_verb(verb, rest) {
         Ok(cfg) => cfg,
@@ -159,8 +174,8 @@ fn wants_json(rest: &[String]) -> bool {
 /// Verbs that never talk to a daemon, so discovery (and its ambiguity /
 /// unreadable-registry errors) has no business running for them: `diff-state`
 /// compares two files on disk, and plain `version` prints the CLI banner
-/// (only `version --full` looks for a daemon). `help`/`--help`/`--version`
-/// return in main.rs before dispatch. Every other verb in `dispatch_inner`
+/// (only `version --full` looks for a daemon). `--help`/`--version`
+/// return in main.rs before dispatch, `help` at the top of `run`. Every other verb in `dispatch_inner`
 /// calls `require_daemon` or reads daemon state.
 fn is_local_only(verb: &str, rest: &[String]) -> bool {
     match verb {

@@ -12,7 +12,7 @@
 //!   replay       → cmd_replay
 //!   gif          → cmd_gif
 
-use crate::args;
+use crate::args::{self, Parsed};
 use crate::dispatch::{EXIT_CDP_ERROR, EXIT_NOT_ATTACHED, EXIT_OK, EXIT_USAGE};
 use crate::expect::{Report, failed_expect, failed_expect_entry};
 use crate::output;
@@ -452,13 +452,19 @@ fn diff_values(path: &str, a: &Value, b: &Value, out: &mut Vec<DiffEntry>) {
 ///
 /// `chain` always prints results as JSON (the TS implementation hard-codes
 /// `printResult(results, true)`). Returns EXIT_CDP_ERROR if any step failed.
+/// `--no-<name>`, `--<name>=false` or `--<camel>=false`.
+fn switched_off(parsed: &Parsed, name: &str, camel: &str) -> bool {
+    let is = |key: &str, want: &str| match parsed.flags.get(key) {
+        Some(Value::Bool(b)) => b.to_string() == want,
+        Some(Value::String(s)) => s == want,
+        _ => false,
+    };
+    is(&format!("no-{name}"), "true") || is(name, "false") || is(camel, "false")
+}
+
 pub fn cmd_chain(cfg: &Config, rest: &[String]) -> Result<i32> {
     let parsed = args::parse(rest);
-    let stop_on_error = parsed
-        .flags
-        .get("stopOnError")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+    let stop_on_error = !switched_off(&parsed, "stop-on-error", "stopOnError");
 
     // Read stdin. If stdin is a TTY (not piped), surface a usage hint and exit.
     let body = {
@@ -658,6 +664,18 @@ pub fn cmd_batch(cfg: &Config, rest: &[String]) -> Result<i32> {
     let mut opts = parsed.opts_without_json();
     if let Value::Object(m) = &mut opts {
         m.remove("report");
+        // The daemon reads the camelCase names only.
+        for (name, camel) in [
+            ("stop-on-error", "stopOnError"),
+            ("auto-snapshot", "autoSnapshot"),
+        ] {
+            let off = switched_off(&parsed, name, camel);
+            m.remove(name);
+            m.remove(&format!("no-{name}"));
+            if off {
+                m.insert(camel.to_string(), Value::Bool(false));
+            }
+        }
     }
     let args_payload = Value::Array(vec![steps]);
     let data = rpc::call(port, "batch", args_payload, opts)?;
@@ -861,7 +879,9 @@ pub fn cmd_gif(cfg: &Config, rest: &[String]) -> Result<i32> {
                 .or_else(|| v.as_u64())
         })
         .unwrap_or(800);
-    let keep_frames = matches!(parsed.flags.get("keepFrames"), Some(Value::Bool(true)));
+    let keep_frames = ["keep-frames", "keepFrames"]
+        .iter()
+        .any(|f| matches!(parsed.flags.get(*f), Some(Value::Bool(true))));
 
     // Fast-fail if ffmpeg is missing.
     if !ffmpeg_available() {

@@ -15,7 +15,7 @@ It's an alternative to playwright-cli, Puppeteer, and Claude-in-Chrome for inter
 - Drive your **real logged-in session** (real auth, SSO cookies, open tabs) via the ghax bridge extension — even though Edge 150 / Chrome 136 block CDP on the default profile
 
 ```bash
-ghax attach
+ghax attach --launch
 ghax goto https://example.com
 ghax snapshot -i
 ghax click @e3
@@ -155,10 +155,10 @@ chromium --remote-debugging-port=9222 --user-data-dir="$HOME/.config/chromium-gh
 google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.config/chrome-ghax" &
 ```
 
-Attach and drive:
+Attach and drive. Name a browser you started yourself by its port; `ghax attach` on its own only goes back to a browser this directory launched or named before, so it never takes over one that belongs to another session:
 
 ```bash
-ghax attach
+ghax attach --port 9222
 ghax tabs
 ghax goto https://example.com
 ghax snapshot -i
@@ -391,11 +391,11 @@ Per-agent state files let multiple agents share the same browser without steppin
 
 ```bash
 # Agent A
-GHAX_STATE_FILE=/tmp/ghax-a.json ghax attach
+GHAX_STATE_FILE=/tmp/ghax-a.json ghax attach --port 9222
 GHAX_STATE_FILE=/tmp/ghax-a.json ghax new-window https://app-a.com
 
 # Agent B
-GHAX_STATE_FILE=/tmp/ghax-b.json ghax attach
+GHAX_STATE_FILE=/tmp/ghax-b.json ghax attach --port 9222 --takeover   # share it on purpose
 GHAX_STATE_FILE=/tmp/ghax-b.json ghax new-window https://app-b.com
 ```
 

@@ -152,6 +152,16 @@ after="$("$GHAX" eval 'document.cookie' 2>/dev/null || true)"
 case "$before|$after" in *ghaxkeep=yes*"|"*ghaxkeep=yes*) ok "restart goes back to the same browser" ;; *) bad "restart: '$before' then '$after'" ;; esac
 "$GHAX" detach >/dev/null
 [ -d "$K" ] && ok "detach keeps a --data-dir profile" || bad "kept profile deleted"
+# that browser is now open with no daemon on it: only its own session gets it back
+rc=0
+GHAX_STATE_FILE="$TMP/x.json" "$GHAX" attach --help </dev/null >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 0 ] && [ ! -e "$TMP/x.json" ] && ok "attach --help attaches to nothing" || bad "attach --help: exit $rc"
+rc=0
+GHAX_STATE_FILE="$TMP/x.json" "$GHAX" attach </dev/null >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] && [ ! -e "$TMP/x.json" ] && ok "another session's bare attach is refused" || bad "foreign bare attach: exit $rc"
+"$GHAX" attach </dev/null >/dev/null 2>&1 || true
+case "$("$GHAX" eval 'document.cookie' 2>/dev/null || true)" in *ghaxkeep=yes*) ok "a bare attach goes back to its own browser" ;; *) bad "own bare attach did not go back" ;; esac
+"$GHAX" detach >/dev/null 2>&1 || true
 kept_quit
 kept_attach || true
 "$GHAX" goto "$URL" >/dev/null || true

@@ -53,7 +53,7 @@ Prerequisites: **Node 24+**, [rustup](https://rustup.rs), git. The Rust toolchai
 npm install
 npm run build            # scripts/build-daemon.mjs (esbuild) → dist/ghax-daemon.mjs + extension/build-info.js
 npm run build:rust       # compiles Rust CLI → target/release/ghax
-./target/release/ghax attach   # attach to a running Edge on :9222
+./target/release/ghax attach --port 9222   # attach to a running Edge on :9222
 ./target/release/ghax --help   # command surface
 npm run typecheck              # tsc --noEmit (TypeScript 7, the native compiler)
 npm run lint                   # Oxlint, type-aware; no-floating-promises is an error
@@ -241,8 +241,8 @@ The smoke test requires a running Chromium-family browser on
 commands** (navigation, snapshots, interaction, extensions, orchestrated
 verbs, `try`, `perf`, console dedup, network status/HAR, new-window
 workflow, `shell` mode tokenising), and detaches. Takes ~30s end-to-end.
-Set `GHAX_SMOKE_PORT=<port>` to pin every attach to that CDP port instead of
-auto-scanning 9222-9230 (use it when another agent's browser is on a lower port).
+Every attach names port 9222; set `GHAX_SMOKE_PORT=<port>` for a browser on
+another one.
 
 `test:cross-browser` launches each installed browser headless in a
 disposable scratch profile and runs the full smoke against each.
