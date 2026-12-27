@@ -376,6 +376,13 @@ export function resolveTabSelector(
         'TAB_NOT_FOUND',
       );
     }
+    // Over CDP a frozen page may not give its id. Two of those must not match.
+    if (!row.id) {
+      throw new TabResolveError(
+        `${sel} was not answering when 'ghax tabs' listed it, so ghax cannot switch to it. Run 'ghax tabs' again.`,
+        'TAB_NOT_FOUND',
+      );
+    }
     const now = current.find((t) => t.id === row.id);
     if (!now && inOtherBrowser(row.id, current)) {
       throw otherBrowserError(sel, describeTab(row), aliasOfId(row.id)!);

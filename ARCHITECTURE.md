@@ -264,7 +264,9 @@ re-snapshot. Steps report `autoSnapshot: "skipped" | "taken"`.
 
 Refs die on tab change: `tab <id>` and `new-window` clear the ref map
 when the active page changes, so a stale `@e3` from a previous tab can't
-silently resolve against the wrong DOM.
+silently resolve against the wrong DOM. When the active tab is closed from
+outside, the next command fails (exit 4) and the daemon has no active tab
+until one is chosen: it never moves to another tab by itself.
 
 `ghax batch` skips that re-snapshotting ceremony for you: when a step
 inside a batch plan references an `@e<n>` ref and the page changed since

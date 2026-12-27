@@ -1304,10 +1304,11 @@ c('ext targets returns the same target list for a given ext', async () => {
 
 c('ext sw eval returns a value', async () => {
   const listRaw = await run(['ext', 'list', '--json']);
-  const exts = parseJson<Array<{ id: string; targets: Array<{ type: string }> }>>(listRaw.stdout);
-  const withSw = exts.find((e) => e.targets.some((t) => t.type === 'service_worker'));
+  const exts = parseJson<Array<{ id: string; note?: string; targets: Array<{ type: string }> }>>(listRaw.stdout);
+  // A noted one did not answer `ext list` either (Edge Beta ships one).
+  const withSw = exts.find((e) => !e.note && e.targets.some((t) => t.type === 'service_worker'));
   if (!withSw) {
-    console.log('  (no extensions with a service worker — skipping ext sw eval)');
+    console.log('  (no extensions with a service worker that answers — skipping ext sw eval)');
     return;
   }
   const r = await run(['ext', 'sw', withSw.id, 'eval', '1 + 41']);
@@ -1612,13 +1613,30 @@ c('storage local round-trips set/get/remove', async () => {
 
 c('ext list entries carry version field', async () => {
   const r = await run(['ext', 'list', '--json']);
-  const exts = parseJson<Array<{ id: string; version: string; name: string; targetCount: number }>>(r.stdout);
+  const exts = parseJson<Array<{ id: string; version: string; name: string; note?: string; targetCount: number }>>(r.stdout);
   if (exts.length === 0) {
     console.log('  (no extensions — skipping version check)');
     return;
   }
-  const anyWithVersion = exts.some((e) => typeof e.version === 'string' && e.version.length > 0);
-  assert(anyWithVersion, `no extension reported a version in ${JSON.stringify(exts.map((e) => ({ id: e.id, v: e.version })))}`);
+  const bare = exts.filter((e) => !e.version && !e.note);
+  assert(bare.length === 0, `neither a version nor a note saying why: ${JSON.stringify(bare)}`);
+});
+
+c('tabs still lists the others when one page never answers', async () => {
+  const before = parseJson<Array<{ id: string; active: boolean }>>((await run(['tabs', '--json'])).stdout);
+  const original = before.find((t) => t.active)?.id ?? before[0].id;
+  const stuck = parseJson<{ id: string }>((await run(['new-window', 'data:text/html,<title>stuck</title>', '--json'])).stdout).id;
+  try {
+    await run(['eval', 'setTimeout(() => { for (;;) {} }, 0)']);
+    const rows = parseJson<Array<{ id?: string; note?: string }>>((await run(['tabs', '--json'])).stdout);
+    assert(rows.some((t) => t.id === stuck) && rows.some((t) => t.id === original), 'every tab is still listed');
+    assert(rows.some((t) => /not answering/.test(t.note ?? '')), `a note says which one is stuck: ${JSON.stringify(rows.filter((t) => t.note))}`);
+    const back = parseJson<{ id: string }>((await run(['tab', original, '--json'])).stdout);
+    assert(back.id === original, 'can switch away from it');
+  } finally {
+    await fetch(`http://127.0.0.1:${smokePort}/json/close/${stuck}`).catch(() => undefined);
+    await run(['tab', original], { allowFailure: true });
+  }
 });
 
 c('perf returns CWV + navigation timing shape', async () => {
@@ -1784,10 +1802,10 @@ c('profile captures Performance metrics', async () => {
 
 c('ext sw logs subscription returns an array', async () => {
   const listRaw = await run(['ext', 'list', '--json']);
-  const exts = parseJson<Array<{ id: string; targets: Array<{ type: string }> }>>(listRaw.stdout);
-  const withSw = exts.find((e) => e.targets.some((t) => t.type === 'service_worker'));
+  const exts = parseJson<Array<{ id: string; note?: string; targets: Array<{ type: string }> }>>(listRaw.stdout);
+  const withSw = exts.find((e) => !e.note && e.targets.some((t) => t.type === 'service_worker'));
   if (!withSw) {
-    console.log('  (no extensions with a service worker — skipping sw logs)');
+    console.log('  (no extensions with a service worker that answers — skipping sw logs)');
     return;
   }
   const r = await run(['ext', 'sw', withSw.id, 'logs', '--last', '5', '--json']);
@@ -2742,6 +2760,27 @@ c('refs cleared on tab switch (CLAUDE.md invariant)', async () => {
     await run(['tab', secondaryId, '--quiet'], { allowFailure: true });
     await run(['eval', 'window.close()'], { allowFailure: true });
     if (originalId) await run(['tab', originalId, '--quiet'], { allowFailure: true });
+  }
+});
+
+c('a tab closed from outside is not replaced by another tab', async () => {
+  const rows = async () => parseJson<Array<{ id: string; active: boolean; url: string }>>((await run(['tabs', '--json'])).stdout);
+  const before = await rows();
+  const originalId = before.find((t) => t.active)?.id ?? before[0].id;
+  const mine = parseJson<{ id: string }>((await run(['new-window', LINK_PAGE, '--json'])).stdout).id;
+  try {
+    // The browser's own endpoint, so ghax is not told.
+    await fetch(`http://127.0.0.1:${smokePort}/json/close/${mine}`);
+    for (let i = 0; i < 40 && (await rows()).some((t) => t.id === mine); i++) {
+      await new Promise((res) => setTimeout(res, 250));
+    }
+    const r = await run(['goto', 'data:text/html,<title>wrong tab</title>'], { allowFailure: true });
+    assert(r.exitCode === 4 && /is closed/.test(r.stderr), `goto should refuse: exit=${r.exitCode} ${r.stderr.slice(0, 200)}`);
+    const again = await run(['snapshot', '-i'], { allowFailure: true });
+    assert(again.exitCode === 4 && /no active tab/.test(again.stderr), `next verb should refuse too: ${again.stderr.slice(0, 200)}`);
+    assert(!(await rows()).some((t) => /wrong tab/.test(t.url)), 'another tab was navigated');
+  } finally {
+    await run(['tab', originalId], { allowFailure: true });
   }
 });
 

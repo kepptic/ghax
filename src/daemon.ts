@@ -39,7 +39,9 @@
  */
 
 import { chromium, type Browser, type BrowserContext, type Page, type Locator, type CDPSession } from 'playwright';
-import { waitForTargetPage } from './target-match';
+import { pickActivePage, waitForTargetPage } from './target-match';
+import { readManifest } from './ext-manifest';
+import { within } from './time-limit';
 import { CdpPool, type CdpTarget, type CdpTargetInfo } from './cdp-client';
 import { resolveConfig, type DaemonState, writeState, readState, registerDaemon, unregisterDaemon, readDaemonRegistry } from './config';
 import { CircularBuffer, parseStack, type ConsoleEntry, type NetworkEntry } from './buffers';
@@ -173,8 +175,8 @@ interface Ctx {
   // Tab ids this daemon opened with new-tab/new-window: the only tabs
   // `close-tab` closes without --force (anything else is the user's).
   openedTabs: Set<string>;
-  // True after `close-tab` closed the active tab, until a verb picks another:
-  // stops activePage() silently falling back to some other tab.
+  // True once the active tab was closed (`close-tab`, the user, the page),
+  // until a verb picks another: activePage() never substitutes another tab.
   activeTabClosed: boolean;
   // The rows the last `ghax tabs` printed, unfiltered — what `#n` refers to.
   lastTabListing: TabIdentity[] | null;
@@ -376,29 +378,44 @@ const pageTargetIds = new WeakMap<Page, string>();
 async function pageTargetId(page: Page): Promise<string | null> {
   const cached = pageTargetIds.get(page);
   if (cached) return cached;
-  try {
+  const read = async (): Promise<string | null> => {
     const session = traceSend(await page.context().newCDPSession(page));
     const info = await session.send('Target.getTargetInfo');
     await session.detach().catch(() => undefined);
     const id = (info as any)?.targetInfo?.targetId ?? null;
+    // Cached even when the caller stopped waiting: the next call has it.
     if (id) pageTargetIds.set(page, id);
     return id;
-  } catch {
-    return null;
-  }
+  };
+  return within(read(), PAGE_READ_TIMEOUT_MS, 'the page').catch(() => null);
+}
+
+/**
+ * Limit for the small reads every tab listing makes. Neither Playwright's
+ * `title()` nor opening a CDP session on a page has one of its own, and both
+ * wait on the page, so one page in an endless loop would hang the listing.
+ */
+const PAGE_READ_TIMEOUT_MS = 3_000;
+
+/** A page's title, '' when it cannot be read. `onSilent` hears when the page did not answer. */
+async function pageTitle(page: Page, onSilent?: () => void): Promise<string> {
+  const read = page.title().catch(() => '');
+  return within(read, PAGE_READ_TIMEOUT_MS, 'the page').catch(() => {
+    onSilent?.();
+    return '';
+  });
 }
 
 /** The browser window a CDP page sits in; null when the browser won't say. */
 async function pageWindowId(page: Page): Promise<number | null> {
-  try {
+  const read = async (): Promise<number | null> => {
     const session = traceSend(await page.context().newCDPSession(page));
     const r = await session.send('Browser.getWindowForTarget' as any);
     await session.detach().catch(() => undefined);
     const id = (r as { windowId?: unknown })?.windowId;
     return typeof id === 'number' ? id : null;
-  } catch {
-    return null;
-  }
+  };
+  return within(read(), PAGE_READ_TIMEOUT_MS, 'the page').catch(() => null);
 }
 
 // Retry once past a navigation-in-flight. Playwright's `page.evaluate`
@@ -425,20 +442,31 @@ async function activePage(ctx: Ctx): Promise<Page> {
   const pages = await allPages(ctx);
   if (pages.length === 0) throw new Error('No tabs open in attached browser.');
   if (!ctx.activePageId && ctx.activeTabClosed) throw noActiveTabError();
-  if (ctx.activePageId) {
-    for (const p of pages) {
-      const id = await pageTargetId(p);
-      if (id === ctx.activePageId) {
-        await instrumentPage(ctx, p);
-        return p;
-      }
-    }
-    // Stale pointer — fall through to first tab.
+  const wanted = ctx.activePageId || null;
+  const pick = await pickActivePage(pages, wanted, pageTargetId);
+  if (pick.kind === 'unknown') {
+    const what = wanted === null
+      ? "the browser's first tab is not answering and no tab has been chosen yet"
+      : 'a tab is not answering, so ghax cannot tell whether the one it was driving is still open';
+    throw new DaemonError(`${what}. Pick one with 'ghax tabs' and 'ghax tab <#n>', or open one with 'ghax new-tab <url>'.`, 4);
   }
-  const p = pages[0];
-  ctx.activePageId = await pageTargetId(p);
-  await instrumentPage(ctx, p);
-  return p;
+  if (pick.kind === 'gone') {
+    // Closed by the user, the page or another agent. A verb that ran at the
+    // same time may already have picked another tab: leave that choice alone.
+    if (ctx.activePageId === wanted) {
+      setActiveTab(ctx, null);
+      ctx.activeTabClosed = true;
+    }
+    throw new DaemonError("the tab ghax was driving is closed. Pick one with 'ghax tabs' and 'ghax tab <#n>', or open one with 'ghax new-tab <url>'.", 4);
+  }
+  if (wanted === null) {
+    // A tab chosen (or chosen and closed) while the first tab's id was being
+    // read wins over this default.
+    if (ctx.activePageId || ctx.activeTabClosed) return activePage(ctx);
+    setActiveTab(ctx, pick.id);
+  }
+  await instrumentPage(ctx, pick.page);
+  return pick.page;
 }
 
 // Cap concurrent body reads so a traffic burst doesn't blow memory —
@@ -1234,10 +1262,14 @@ function bridgeTabId(ctx: Ctx, chromeTabId: number, instanceId?: string | null):
 }
 
 /** CDP transport rows: target ids, browser from browserKind, no profile. */
-async function listCdpTabs(ctx: Ctx): Promise<TabIdentity[]> {
+async function listCdpTabs(ctx: Ctx, notes: string[] = []): Promise<TabIdentity[]> {
   const pages = await allPages(ctx);
   return Promise.all(pages.map(async (p, i) => {
-    const [tid, title, windowId] = await Promise.all([pageTargetId(p), p.title().catch(() => ''), pageWindowId(p)]);
+    const [tid, title, windowId] = await Promise.all([
+      pageTargetId(p),
+      pageTitle(p, () => notes.push(`#${i + 1} is not answering (busy page or open dialog); its title and window are missing`)),
+      pageWindowId(p),
+    ]);
     const id = tid ?? '';
     return {
       index: i + 1, id, chromeTabId: null, browser: displayBrand(ctx.browserKind), profile: NO_PROFILE,
@@ -1498,7 +1530,7 @@ register('status', async (ctx) => {
     );
     const active = entries.find(([id]) => id === ctx.activePageId)?.[1];
     if (active) {
-      activeTabTitle = await active.title().catch(() => '');
+      activeTabTitle = await pageTitle(active);
       activeTabUrl = active.url();
     }
   }
@@ -1550,7 +1582,7 @@ register('tabs', async (ctx, _args, opts) => {
   if (ctx.bridgeMode) {
     ({ rows: all, notes } = browserSel === null ? await listBridgeTabsAll(ctx) : await listBridgeTabs(ctx, browserSel));
   } else {
-    all = withWindowOrdinals(await listCdpTabs(ctx));
+    all = withWindowOrdinals(await listCdpTabs(ctx, notes));
   }
   // A borrowed call (another directory's CLI reading this daemon) must not
   // replace the owner's listing: their next `tab #n` resolves against it.
@@ -1600,7 +1632,7 @@ register('tab', async (ctx, args, opts) => {
       if (focus) {
         await p.bringToFront().catch(() => undefined);
       }
-      return tabResult({ ...target, url: p.url(), title: await p.title().catch(() => '') });
+      return tabResult({ ...target, url: p.url(), title: await pageTitle(p) });
     }
   }
   throw new Error(`${describeTab(target)} closed while switching to it. Run 'ghax tabs' again.`);
@@ -1639,7 +1671,7 @@ register('find', async (ctx, args) => {
   const hits = pages.filter((p) => p.url().includes(pattern));
   return Promise.all(
     hits.map(async (p) => {
-      const [id, title] = await Promise.all([pageTargetId(p), p.title().catch(() => '')]);
+      const [id, title] = await Promise.all([pageTargetId(p), pageTitle(p)]);
       return { id, url: p.url(), title };
     }),
   );
@@ -1888,7 +1920,7 @@ async function openBackgroundTab(
     await instrumentPage(ctx, newPage);
     return tabResult({
       index: 0, id, chromeTabId: null, browser: displayBrand(ctx.browserKind), profile: NO_PROFILE,
-      windowId: null, url: newPage.url(), title: await newPage.title().catch(() => ''), active: true,
+      windowId: null, url: newPage.url(), title: await pageTitle(newPage), active: true,
     });
   } finally {
     await cdpSession.detach().catch(() => undefined);
@@ -1957,12 +1989,12 @@ register('goto', async (ctx, args, opts) => {
     const stability = await page.evaluate(expr) as StabilityResult;
     return {
       url: page.url(),
-      title: await page.title().catch(() => ''),
+      title: await pageTitle(page),
       stable: stability.stable,
       stableReason: stability.reason,
     };
   }
-  return { url: page.url(), title: await page.title().catch(() => '') };
+  return { url: page.url(), title: await pageTitle(page) };
 });
 
 // History navigation waits on `commit`, not `domcontentloaded`: when
@@ -4026,8 +4058,6 @@ register('ext.list', async (ctx) => {
     entry.targets.push(t);
     byExt.set(t.extensionId, entry);
   }
-  // Enrich each extension with manifest-derived fields via its SW (or any
-  // page target if no SW exists — MV2 extensions still have background_page).
   const entries = Array.from(byExt.values());
   const out = [] as Array<{
     id: string;
@@ -4035,31 +4065,13 @@ register('ext.list', async (ctx) => {
     version: string;
     targetCount: number;
     enabled: boolean;
+    note?: string;
     targets: Array<{ id: string; type: string; title: string; url: string }>;
   }>;
-  for (const e of entries) {
-    const probe = e.targets.find((t) => t.type === 'service_worker' && t.webSocketDebuggerUrl)
-      ?? e.targets.find((t) => (t.type === 'background_page' || t.type === 'page') && t.webSocketDebuggerUrl);
-    let name = '';
-    let version = '';
-    if (probe) {
-      try {
-        const target = await ctx.pool.get(probe);
-        await target.send('Runtime.enable');
-        const value = await evalInTarget<string>(
-          target,
-          '(() => { try { const m = chrome.runtime.getManifest(); return JSON.stringify({n: m.name, v: m.version}); } catch (e) { return "{}"; } })()',
-        );
-        const parsed = JSON.parse(value || '{}') as { n?: string; v?: string };
-        name = parsed.n ?? '';
-        version = parsed.v ?? '';
-      } catch {
-        // fall through to fallback below
-      }
-    }
-    if (!name) {
-      name = e.targets.find((t) => t.type === 'page')?.title || e.targets[0]?.title || '';
-    }
+  const manifests = await Promise.all(entries.map((e) => readManifest(ctx.pool, e.targets)));
+  for (const [i, e] of entries.entries()) {
+    const { version, note, ...read } = manifests[i];
+    const name = read.name || e.targets.find((t) => t.type === 'page')?.title || e.targets[0]?.title || '';
     out.push({
       id: e.id,
       name,
@@ -4069,6 +4081,7 @@ register('ext.list', async (ctx) => {
       // anything we see here is enabled by definition. The field is here
       // for future compat when we teach ghax to read chrome://extensions.
       enabled: true,
+      ...(note ? { note } : {}),
       targets: e.targets.map((t) => ({ id: t.id, type: t.type, title: t.title, url: t.url })),
     });
   }
@@ -4182,8 +4195,11 @@ async function getSwTarget(
   const sws = await ctx.pool.findByExtensionId(extId, 'service_worker');
   if (sws.length === 0) throw new DaemonError(`No service worker for ${extId}`, 3);
   const info = sws[0];
-  const target = await ctx.pool.get(info);
-  await target.send('Runtime.enable');
+  const target = await within((async () => {
+    const t = await ctx.pool.get(info);
+    await t.send('Runtime.enable');
+    return t;
+  })(), 10_000, `the service worker of ${extId}`);
   return { target, info };
 }
 
