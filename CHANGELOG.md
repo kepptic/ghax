@@ -6,6 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+_No changes yet._
+
+## [0.24.4] - 2026-12-27
 ### Changed
 
 - `ghax attach` with no browser named only goes back to a browser this state file launched or named before. Any other running browser is refused (exit 2), with its profile and the `--port` to use; in a terminal you pick from a list. `--takeover` shares a browser you named and no longer picks one. It used to take whatever it found on :9222-9230, which could be another session's signed-in browser while that session was detached.
@@ -2099,7 +2102,8 @@ triples (macOS x64/ARM, Linux x64/ARM, Windows x64).
 - `--json` flag on every command for machine-readable output.
 - `bun build --compile` single-binary CLI + Node ESM daemon bundle.
 
-[Unreleased]: https://github.com/kepptic/ghax/compare/v0.24.3...HEAD
+[Unreleased]: https://github.com/kepptic/ghax/compare/v0.24.4...HEAD
+[0.24.4]: https://github.com/kepptic/ghax/compare/v0.24.3...v0.24.4
 [0.24.3]: https://github.com/kepptic/ghax/compare/v0.24.2...v0.24.3
 [0.24.2]: https://github.com/kepptic/ghax/compare/v0.24.1...v0.24.2
 [0.24.1]: https://github.com/kepptic/ghax/compare/v0.24.0...v0.24.1
