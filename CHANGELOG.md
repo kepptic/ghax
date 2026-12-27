@@ -6,6 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+_No changes yet._
+
+## [0.24.5] - 2026-12-27
 ### Fixed
 
 - `ghax ext list` no longer hangs when one extension's service worker never answers. Edge Beta 160 ships such an extension, so the command always hung there. After 3 s that extension is listed with a `note` instead of its version, and the others are listed as usual. `ghax ext sw <id>` on such a worker stops after 10 s and says why.
@@ -2106,7 +2109,8 @@ triples (macOS x64/ARM, Linux x64/ARM, Windows x64).
 - `--json` flag on every command for machine-readable output.
 - `bun build --compile` single-binary CLI + Node ESM daemon bundle.
 
-[Unreleased]: https://github.com/kepptic/ghax/compare/v0.24.4...HEAD
+[Unreleased]: https://github.com/kepptic/ghax/compare/v0.24.5...HEAD
+[0.24.5]: https://github.com/kepptic/ghax/compare/v0.24.4...v0.24.5
 [0.24.4]: https://github.com/kepptic/ghax/compare/v0.24.3...v0.24.4
 [0.24.3]: https://github.com/kepptic/ghax/compare/v0.24.2...v0.24.3
 [0.24.2]: https://github.com/kepptic/ghax/compare/v0.24.1...v0.24.2
