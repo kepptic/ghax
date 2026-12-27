@@ -90,6 +90,15 @@ const RECONNECT_BASE_MS = 500;
 const RECONNECT_MAX_MS = 8000;
 const PING_INTERVAL_MS = 15000;
 const NAVIGATION_TIMEOUT_MS = 8000;
+/** Closing a tab: a "Leave site?" prompt can hold it up. Inside the daemon's 10 s limit. */
+const REMOVE_TAB_MS = 4_000;
+/** The tab stays reserved this long: the close cannot be called back. */
+const CLOSING_MAX_MS = 30_000;
+/** A page that does not answer holds nothing up for longer than these. */
+const FOCUS_WAIT_MS = 1_000;
+const STRIP_WAIT_MS = 5_000;
+const ROLE_WAIT_MS = 4_000;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /**
  * How long a command may keep retrying a transient attach refusal.
  *
@@ -127,8 +136,12 @@ const KEEPALIVE_ALARM_B = 'ghax-bridge-keepalive-b';
 const KEEPALIVE_ALARMS = new Set([KEEPALIVE_ALARM_A, KEEPALIVE_ALARM_B]);
 const KEEPALIVE_PERIOD_MIN = 0.5;
 
-/** Wait this long for the host's `host-hello` before falling back to the scan. */
-const NATIVE_HELLO_TIMEOUT_MS = 1500;
+/**
+ * Wait this long for the host's `host-hello` before falling back to the scan.
+ * Long, because on a busy Mac the host is just slow, and giving up closes the
+ * channel that keeps this worker running. A missing host fails at once instead.
+ */
+const NATIVE_HELLO_TIMEOUT_MS = 20_000;
 /** While on the scan fallback, retry the native host this often (host installed later). */
 const NATIVE_RETRY_MS = 5 * 60_000;
 const NATIVE_HOST_NAME = 'com.kepptic.ghax';
@@ -342,6 +355,9 @@ async function getPort() {
 
 // ─── Tab-ownership registry ────────────────────────────────────
 
+/** Tabs a connection is closing right now: nobody else may claim them. */
+const closingTabs = new Map();
+
 /**
  * The connection that owns `tabId`, or null. Self-heals a stale entry: a
  * connection that no longer names the tab as its control target has no claim
@@ -404,6 +420,8 @@ async function getSessionNonce() {
 function claimTab(conn, tabId) {
   const owner = ownerOf(tabId);
   if (owner && owner !== conn) throw conflictError(tabId, owner);
+  const closing = closingTabs.get(tabId);
+  if (closing && closing !== conn) throw conflictError(tabId, closing);
   tabOwners.set(tabId, conn);
 }
 
@@ -542,6 +560,8 @@ class BridgeConnection {
     // reconnect (or a stale `open` from re-pinging) after a newer socket has
     // already taken over. See docs/design/plan/08-bridge-reliability.md §1b.
     this.socketGen = 0;
+    /** The latest role being applied; commands wait for it (handleMessage). */
+    this.roleApplied = null;
     // Disposition assigned by the daemon in `hello-ack` (or a later `role`).
     // 'bound'  — we drive the controlled tab.
     // 'parked' — socket stays OPEN and pinging, but we hold NO chrome.debugger
@@ -641,6 +661,8 @@ class BridgeConnection {
     // steal it back silently — the next explicit control action reports the
     // conflict instead.
     if (ownerOf(saved.tabId)) return;
+    // A command that did not wait for this (ROLE_WAIT_MS) may have picked a tab.
+    if (this.controlledTabId != null) return;
     this.controlledTabId = saved.tabId;
     tabOwners.set(saved.tabId, this);
   }
@@ -853,11 +875,17 @@ class BridgeConnection {
     if (this.bridgeRole === 'bound') {
       await this.restorePersistedTab();
       if (this.controlledTabId != null && !this.attached) {
+        const tabId = this.controlledTabId;
         try {
-          claimTab(this, this.controlledTabId);
-          await this.attachTo(this.controlledTabId);
+          claimTab(this, tabId);
+          await this.attachTo(tabId);
         } catch (err) {
-          if (isTemporarilyUnattachable(err)) this.scheduleReattach();
+          // A newer command moved on to another tab meanwhile: leave that alone.
+          if (this.controlledTabId !== tabId) return;
+          if (this.shouldRetryAttach(err)) this.scheduleReattach();
+          // Demoted or disconnected while attaching: the tab stays recorded, and
+          // the next role takes it from there.
+          else if (err?.ghaxLostTab) return;
           // A tab someone else took is still the tab this agent wants: keep it
           // recorded so commands report the conflict instead of the much less
           // useful "no tab under control".
@@ -934,6 +962,16 @@ class BridgeConnection {
   // Autotask) is refused outright; attachStrippingForeignFrames removes those
   // frames and retries. See stripForeignFramesIn for the guards.
   async attachTo(tabId) {
+    const wanted = () => this.controlledTabId === tabId
+      && tabOwners.get(tabId) === this
+      && this.bridgeRole === 'bound';
+    // An attach that landed after we lost the tab is undone, but never out from
+    // under another connection that now owns (and may have attached) it.
+    const undo = async () => {
+      const owner = tabOwners.get(tabId);
+      if (owner && owner !== this) return;
+      await chrome.debugger.detach({ tabId }).catch(() => undefined);
+    };
     await attachStrippingForeignFrames({
       attach: async () => {
         try {
@@ -946,20 +984,17 @@ class BridgeConnection {
       strip: () => this.stripForeignFramesIn(tabId),
       // The strip/retry backoff spans ~750ms, during which this connection can
       // lose the tab (--stop, a switch, demotion to parked, another agent).
-      stillWanted: () => this.controlledTabId === tabId
-        && tabOwners.get(tabId) === this
-        && this.bridgeRole === 'bound',
-      // A retry that landed after we lost the tab is undone, but never out from
-      // under another connection that now owns (and may have attached) it.
-      detach: async () => {
-        const owner = tabOwners.get(tabId);
-        if (owner && owner !== this) return;
-        await chrome.debugger.detach({ tabId }).catch(() => undefined);
-      },
+      stillWanted: wanted,
+      detach: undo,
       log: (hosts) => console.warn(
         `[ghax] removed ${hosts.length} foreign extension frame(s) from tab ${tabId} to allow chrome.debugger: ${[...new Set(hosts)].join(', ')}`,
       ),
     });
+    // A slow attach can outlast a switch to another tab (ROLE_WAIT_MS).
+    if (!wanted()) {
+      await undo();
+      throw Object.assign(new Error(`control of tab ${tabId} ended while attaching to it`), { ghaxLostTab: true });
+    }
     this.attached = true;
     this.sessionTabId = tabId;
     this.sessionSeq += 1;
@@ -971,8 +1006,12 @@ class BridgeConnection {
     // rendering: rAF never fires and each input event waits ~1.8 s for a
     // frame. So every successful attach re-applies it. Best effort: an old
     // browser without the method still drives fine in the foreground.
-    await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true })
-      .catch(() => undefined);
+    // Not waited for long: a starved page, or one behind a dialog, may not
+    // answer, and every command waits for the attach (handleMessage).
+    await Promise.race([
+      chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined),
+      sleep(FOCUS_WAIT_MS),
+    ]);
   }
 
   /**
@@ -991,12 +1030,15 @@ class BridgeConnection {
     const { ghaxStripExtensionFrames } = await chrome.storage.local.get('ghaxStripExtensionFrames');
     if (ghaxStripExtensionFrames === false) return [];
     if (!chrome.scripting?.executeScript) return [];
-    const results = await chrome.scripting.executeScript({
-      target: { tabId, allFrames: true },
-      injectImmediately: true,
-      func: stripForeignExtensionFrames,
-      args: [chrome.runtime.id],
-    });
+    const results = await Promise.race([
+      chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        injectImmediately: true,
+        func: stripForeignExtensionFrames,
+        args: [chrome.runtime.id],
+      }),
+      sleep(STRIP_WAIT_MS).then(() => []),
+    ]);
     return results.flatMap((r) => (Array.isArray(r?.result) ? r.result : []));
   }
 
@@ -1057,19 +1099,26 @@ class BridgeConnection {
     this.reattachTimer = null;
   }
 
+  /** The page refuses for now, or the role left and came back during the attach. */
+  shouldRetryAttach(err) {
+    return isTemporarilyUnattachable(err) || (err?.ghaxLostTab === true && this.bridgeRole === 'bound');
+  }
+
   scheduleReattach(delay = 250) {
     if (this.reattachTimer || this.controlledTabId == null || this.attached || this.navigationInProgress) return;
     this.reattachTimer = setTimeout(async () => {
       this.reattachTimer = null;
       if (this.controlledTabId == null || this.attached) return;
+      const tabId = this.controlledTabId;
       try {
-        claimTab(this, this.controlledTabId);
-        await this.attachTo(this.controlledTabId);
+        claimTab(this, tabId);
+        await this.attachTo(tabId);
         await setStatus();
         this.reportControlled();
       } catch (err) {
-        if (isTemporarilyUnattachable(err)) this.scheduleReattach(Math.min(delay * 2, 4000));
-        else {
+        if (this.controlledTabId !== tabId) return;
+        if (this.shouldRetryAttach(err)) this.scheduleReattach(Math.min(delay * 2, 4000));
+        else if (!err?.ghaxLostTab) {
           this.detachedReason = err?.message ?? String(err);
           await setStatus();
         }
@@ -1141,6 +1190,8 @@ class BridgeConnection {
     // connection exactly where it was, still driving its own tab.
     const owner = ownerOf(tabId);
     if (owner && owner !== this) throw conflictError(tabId, owner);
+    const closing = closingTabs.get(tabId);
+    if (closing && closing !== this) throw conflictError(tabId, closing);
     // Captured for the rollback below, before anything is torn down.
     const previousTabId = this.controlledTabId;
     if (this.attached && this.controlledTabId != null && this.controlledTabId !== tabId) {
@@ -1155,6 +1206,8 @@ class BridgeConnection {
     try {
       await this.ensureAttached();
     } catch (err) {
+      // A newer command moved on to another tab meanwhile: leave that alone.
+      if (this.controlledTabId !== tabId) throw err;
       // Certificate interstitials and chrome-error:// pages temporarily refuse
       // chrome.debugger.attach. Keep the tab selected and retry as it returns
       // to an attachable page instead of losing control entirely.
@@ -1168,7 +1221,11 @@ class BridgeConnection {
         // that half-happened means the two disagree about which document is
         // under control, so a `@e3` from the old page resolves against the new
         // one (CLAUDE.md invariant 3) with nothing to show that it moved.
-        await this.persistTab(previousTabId);
+        // Unless another agent took the old tab, or is closing it, meanwhile.
+        const holder = previousTabId == null
+          ? null
+          : ownerOf(previousTabId) ?? closingTabs.get(previousTabId);
+        await this.persistTab(holder && holder !== this ? null : previousTabId);
         await setStatus();
         throw err;
       }
@@ -1272,13 +1329,24 @@ class BridgeConnection {
     // Handshake disposition, and later promotion/demotion over the live socket
     // (so a rebind never requires a disconnect).
     if (msg.type === 'hello-ack' || msg.type === 'role') {
-      await this.applyRole(msg.role, msg.sessionToken, msg.daemonId);
+      const applied = this.applyRole(msg.role, msg.sessionToken, msg.daemonId);
+      this.roleApplied = Promise.race([applied.catch(() => undefined), sleep(ROLE_WAIT_MS)]);
+      await applied;
       return;
     }
     if (msg.type === 'hello-reject') {
       await this.goDormant(msg.message);
       return;
     }
+
+    // The daemon sends its first command right behind the role, and applying a
+    // role takes several awaits: handled earlier, that command is refused. If
+    // the socket went meanwhile, the daemon has written the command off, and
+    // running it now could repeat a click or take a tab for nobody. A reload
+    // does not wait: it is the way out when something here is stuck.
+    const { ws } = this;
+    if (msg.action !== 'reload') await this.roleApplied;
+    if (this.ws !== ws || ws?.readyState !== WebSocket.OPEN) return;
 
     // Daemon → extension control channel (scriptable activation, no popup).
     if (msg.type === 'control') {
@@ -1355,12 +1423,24 @@ class BridgeConnection {
         if (typeof tabId !== 'number') throw new Error('close-tab requires a numeric tabId');
         const owner = ownerOf(tabId);
         if (owner && owner !== this) throw conflictError(tabId, owner);
+        const closing = closingTabs.get(tabId);
+        if (closing && closing !== this) throw conflictError(tabId, closing);
         const wasControlled = this.controlledTabId === tabId;
-        if (wasControlled) await this.stopControl();
-        // stopControl awaits: another connection may have claimed the tab meanwhile.
-        const ownerNow = ownerOf(tabId);
-        if (ownerNow && ownerNow !== this) throw conflictError(tabId, ownerNow);
-        await chrome.tabs.remove(tabId);
+        // Reserved until it is gone: the steps below await, and another agent
+        // must not start working in a tab that is about to close.
+        closingTabs.set(tabId, this);
+        const removed = (async () => {
+          if (wasControlled) await this.stopControl();
+          await chrome.tabs.remove(tabId);
+        })();
+        // Until the close settles, not until we answer: it may still go through.
+        void Promise.race([removed.catch(() => undefined), sleep(CLOSING_MAX_MS)]).then(() => {
+          if (closingTabs.get(tabId) === this) closingTabs.delete(tabId);
+        });
+        const late = Symbol('late');
+        if (await Promise.race([removed, sleep(REMOVE_TAB_MS).then(() => late)]) === late) {
+          throw new Error(`tab ${tabId} did not close within ${REMOVE_TAB_MS / 1000} s and may still close; its page may be asking "Leave site?"`);
+        }
         this.send({ type: 'control-ack', id, ok: true, tabId: this.controlledTabId, result: { closed: tabId } });
         return;
       }
@@ -1474,6 +1554,8 @@ class BridgeConnection {
         // the user's window for nothing.
         const owner = ownerOf(tabId);
         if (owner && owner !== this) throw conflictError(tabId, owner);
+        const closing = closingTabs.get(tabId);
+        if (closing && closing !== this) throw conflictError(tabId, closing);
         // Background by default: only an explicit `focus: true` (`ghax tab
         // --focus`) raises the tab and its window. Driving a tab never needs
         // focus, and several agents share one browser with the user.
@@ -1515,6 +1597,10 @@ class BridgeConnection {
       if (tabOwners.get(this.controlledTabId) === this) tabOwners.delete(this.controlledTabId);
     }
     this.attached = false;
+    // An attach or a switch still under way must not claim a tab for a
+    // connection nobody can reach any more.
+    this.bridgeRole = null;
+    this.controlledTabId = null;
   }
 }
 

@@ -182,15 +182,23 @@ unpacked extension for dev work.
 Rules and caveats:
 
 - **Never point CDP at the real profile and never give the daily-driver
-  Edge a `--user-data-dir` it didn't have.** The real Edge stays
-  flag-free; CDP scratch instances are always separate. (Real-session
-  work goes through the bridge in Lane 1, not CDP.)
+  Edge a `--user-data-dir` it didn't have.** CDP scratch instances are
+  always separate. (Real-session work goes through the bridge in Lane 1,
+  not CDP.) The one option the real Edge starts with is
+  `--disable-renderer-backgrounding`, which keeps hidden pages and the bridge
+  extension running when the Mac is overloaded. If the bridge stalls, check it
+  is there (`ps -Ao command | grep "MacOS/Microsoft Edge "`). It needs a
+  restart of Edge to change: ask the user first, always.
 - **Launching a new CDP instance requires user approval** — it spawns a
   visible second browser. Ask unless told otherwise. (The bridge, by
   contrast, drives the browser they already have.)
 - **Opening a window in a given profile** (`BRIDGE_NO_CANDIDATE` ... has not
   connected): run the browser binary, e.g.
   `"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --profile-directory="Profile 3" about:blank &`.
+  Only when that profile has no window. Never open `popup.html` or another page
+  of the extension to get it connected: the user sees it. On a busy Mac use
+  `ghax attach --extension --timeout 180000` and wait for `session  BOUND` in
+  `ghax bridge instances`.
   `open -a/-na ... --args --profile-directory=` drops the args when the browser
   is running, so the window opens in the last-used profile (measured
   2026-12-04). The error message prints the exact command.

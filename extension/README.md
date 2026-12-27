@@ -91,9 +91,25 @@ alive and self-healing so you don't have to babysit it:
   flight are replayed; anything that could have mutated the page reports
   "the action MAY have landed — verify with `ghax snapshot`" instead of
   risking a double-submit.
+- The daemon cuts a connection only after 60s without a frame
+  (`GHAX_BRIDGE_LIVENESS_MS`). Time the daemon itself was paused does not
+  count.
 
 Net effect: leave it idle, come back, and page commands still work — no user
 action needed.
+
+### Busy Macs
+
+macOS runs hidden pages and extension workers at background priority. With the
+CPU full they can wait minutes, and nothing outside the browser can raise them.
+Starting the browser with one option keeps them at normal priority:
+
+```bash
+open -g -a "/Applications/Microsoft Edge.app" --args --disable-renderer-backgrounding
+```
+
+It only takes effect when the browser starts, so quit it first. A start from the
+Dock leaves the option out. Hidden pages then use as much CPU as visible ones.
 
 ## How it fits together
 

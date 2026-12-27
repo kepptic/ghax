@@ -158,8 +158,12 @@ function envMs(name: string, fallback: number): number {
   const raw = Number(process.env[name]);
   return Number.isFinite(raw) && raw > 0 ? raw : fallback;
 }
-/** No frame of any kind from the bound socket → terminate it. Kills half-open. */
-const LIVENESS_MS = envMs('GHAX_BRIDGE_LIVENESS_MS', 25_000);
+/**
+ * No frame of any kind from the bound socket → terminate it. Kills half-open.
+ * Four missed pings: a busy Mac can pause the browser for ~40 s, and cutting a
+ * connection that is only slow costs more than noticing a dead one late.
+ */
+const LIVENESS_MS = envMs('GHAX_BRIDGE_LIVENESS_MS', 60_000);
 /** DEGRADED → EXPIRED. Covers the ≤8s extension reconnect backoff + attach. */
 const GRACE_MS = envMs('GHAX_BRIDGE_GRACE_MS', 20_000);
 /**
@@ -189,7 +193,7 @@ export const BRIDGE_PORT_RANGE = 40;
 export interface BridgeOptions {
   /** DEGRADED → EXPIRED window. Defaults to GHAX_BRIDGE_GRACE_MS or 20s. */
   graceMs?: number;
-  /** Silence before a bound socket is terminated. Default 25s. */
+  /** Silence before a bound socket is terminated. Default 60s. */
   livenessMs?: number;
   /**
    * An already-listening server to adopt instead of binding one. Set by
@@ -427,6 +431,8 @@ export class Bridge extends EventEmitter {
   private readonly log: (msg: string) => void;
   private readonly graceMs: number;
   private readonly livenessMs: number;
+  private readonly livenessEveryMs: number;
+  private lastLivenessCheck = Date.now();
   private readonly pairCode: string | null;
   private readonly nativeNonce: string | null;
   // Timestamps of failed pairing attempts in a rolling window, used to throttle
@@ -471,10 +477,8 @@ export class Bridge extends EventEmitter {
     this.port = port;
     this.wss.on('connection', (ws) => this.handleConnection(ws));
     this.wss.on('error', (err) => this.log(`bridge: server error: ${String(err)}`));
-    this.livenessTimer = setInterval(
-      () => this.checkLiveness(),
-      Math.max(50, Math.floor(this.livenessMs / 5)),
-    );
+    this.livenessEveryMs = Math.max(50, Math.floor(this.livenessMs / 5));
+    this.livenessTimer = setInterval(() => this.checkLiveness(), this.livenessEveryMs);
     this.livenessTimer.unref?.();
   }
 
@@ -744,7 +748,6 @@ export class Bridge extends EventEmitter {
     const peer = this.registry.forSocket(ws);
     if (!peer || peer.ws !== ws) return; // stale/superseded socket — no-op
     peer.ws = null;
-    peer.pinnedAlias = null;
     const session = this.bound.get(peer.instanceId);
     if (!session) {
       // A parked peer went away. Pure bookkeeping; no session is affected.
@@ -808,9 +811,16 @@ export class Bridge extends EventEmitter {
   }
 
   private checkLiveness(): void {
+    // A late check means this process was paused too (busy Mac, sleep): pings may
+    // be waiting unread, so that time does not count as the browser's silence.
+    const now = Date.now();
+    const late = now - this.lastLivenessCheck - this.livenessEveryMs;
+    this.lastLivenessCheck = now;
+    const paused = late > this.livenessEveryMs ? late : 0;
     for (const session of this.bound.values()) {
       const peer = this.peerOf(session);
       if (session.state !== 'BOUND' || !peer?.ws) continue;
+      if (paused) peer.lastFrameAt = Math.min(now, peer.lastFrameAt + paused);
       if (Date.now() - peer.lastFrameAt <= this.livenessMs) continue;
       // Nothing — not even a ping — for LIVENESS_MS. The socket is half-open;
       // terminate so `close` fires deterministically instead of hanging.
@@ -1407,6 +1417,15 @@ export class Bridge extends EventEmitter {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         session.pending.delete(id);
+        // Not even a ping (every 15 s) for a third of the liveness window: the
+        // browser is paused or gone, not slow at this one command. Same answer
+        // as a drop, so reads are replayed and a click reports its outcome as
+        // unknown; checkLiveness still decides whether to cut the socket.
+        const peer = this.peerOf(session);
+        if (peer && Date.now() - peer.lastFrameAt >= this.livenessMs / 3) {
+          reject(new BridgeInterrupted(method, session.instanceId));
+          return;
+        }
         // No reply is not "did not run": the command is on the wire, and an
         // eval's side effects (a fetch, a PATCH) land whether or not its
         // result makes it back (TASK-020).

@@ -238,7 +238,7 @@ ghax tabs --browser chrome               # peek at a parked browser's tabs
 ghax attach --extension --browser edge   # only Edge may bind; others park
 ```
 
-`attach --extension` doesn't bind the first browser that says hello. It waits 1.5 s after the first one (`GHAX_BRIDGE_SETTLE_MS`), then binds only if exactly one connected browser matches `--browser`. Two browsers and no `--browser` exits 2 with `BRIDGE_AMBIGUOUS`; a `--browser` nothing matches keeps waiting for it to connect, then exits 2 with `BRIDGE_NO_CANDIDATE` when the attach timeout ends. Both list every browser seen as `browser · label · instanceId · port`:
+`attach --extension` doesn't bind the first browser that says hello. It waits 1.5 s after the first one (`GHAX_BRIDGE_SETTLE_MS`), then binds only if exactly one connected browser matches `--browser`. Two browsers and no `--browser` exits 2 with `BRIDGE_AMBIGUOUS`; a `--browser` nothing matches keeps waiting for it to connect, then exits 2 with `BRIDGE_NO_CANDIDATE` when the attach timeout ends (60 s, or `--timeout <ms>`). Both list every browser seen as `browser · label · instanceId · port`:
 
 ```
 ghax: BRIDGE_AMBIGUOUS: 2 browsers connected and no --browser picks one:

@@ -47,7 +47,7 @@ extension ──connectNative('com.kepptic.ghax')──▶ ghax-native-host (std
   transport the connection set follows the host's `daemons` list exactly; a
   daemon leaving the list is disposed (its tab goes back to the pool). The
   base-port legacy fallback (silence = bound) never applies to native.
-- **Fallback:** connectNative failing or no `host-hello` within 1.5 s → the old
+- **Fallback:** connectNative failing or no `host-hello` within 20 s → the old
   scan. Retried every 5 min while on the scan, and immediately if the host dies
   mid-session.
 - **Daemon port:** unchanged, the daemon binds in 9223-9262 as before and also

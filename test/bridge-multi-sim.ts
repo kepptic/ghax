@@ -580,7 +580,7 @@ async function main(): Promise<void> {
     try {
       const ca = await ext.connect(a.port);
       const cb = await ext.connect(b.port);
-      await until(() => a.connected && b.connected, 'both daemons to bind');
+      await until(() => a.connected && b.connected && ca.role !== null && cb.role !== null, 'both daemons to bind');
       assert(ca.role === 'bound', `connection A should be bound, got ${ca.role}`);
       // The SAME instanceId reaches both daemons — each has its own registry,
       // so "one browser" must not read as "a rival to park".
@@ -1383,6 +1383,43 @@ async function main(): Promise<void> {
     assert(two.winners.length === 0, 'two candidates: no winner, never [0]');
     assert(reg.decide('edge', 9223).winners.length === 1, 'filter narrows to one');
     assert(reg.decide('firefox', 9223).selection.code === 'BRIDGE_NO_CANDIDATE', 'no match refuses');
+  });
+
+  await test('a tab id keeps its browser prefix across a reconnect (pure)', async () => {
+    let name: string | Promise<string> = Promise.resolve('Acme One');
+    const reg = new PeerRegistry(() => {}, () => name);
+    const ws = () => ({ readyState: WebSocket.OPEN, close() {} }) as unknown as WebSocket;
+    const hello = (id: string, extra: object = {}) =>
+      reg.upsertFromHello({ instanceId: id, browser: 'edge', sessionNonce: 'n1', extensionId: 'a'.repeat(32), ...extra }, ws());
+    // Handed out before the profile name is known, as in the first listing.
+    hello('aaaaaa-1');
+    assert(reg.aliasOf('aaaaaa-1') === 'edge-aaaaaa', `first alias: ${reg.aliasOf('aaaaaa-1')}`);
+    await reg.profileLookupsSettled();
+    name = 'Acme One'; // cached by now, so the next hello knows it at once
+    const drop = (id: string) => { reg.get(id)!.ws = null; };
+    drop('aaaaaa-1');
+    assert(reg.aliasOf('aaaaaa-1') === 'edge-aaaaaa', 'unchanged while the connection is down');
+    hello('aaaaaa-1');
+    assert(reg.aliasOf('aaaaaa-1') === 'edge-aaaaaa', `after the reconnect: ${reg.aliasOf('aaaaaa-1')}`);
+    assert(reg.get('aaaaaa-1')!.profile === 'Acme One', 'the profile name itself is known');
+
+    // Another peer with the same name arrives while this one is away: the ids
+    // an agent still holds must not start to mean the other browser's tabs.
+    hello('aaaaaa-1', { profile: 'Work' });
+    assert(reg.aliasOf('aaaaaa-1') === 'edge-work', 'renamed in the popup: follows the new name');
+    drop('aaaaaa-1');
+    hello('bbbbbb-2', { profile: 'Work' });
+    const other = reg.aliasOf('bbbbbb-2');
+    assert(other !== 'edge-work' && other.startsWith('edge-work-'), `reserved while the first is away: ${other}`);
+    hello('aaaaaa-1', { profile: 'Work' });
+    assert(reg.aliasOf('aaaaaa-1') === 'edge-work' && reg.aliasOf('bbbbbb-2') === other, 'both keep theirs');
+
+    // A new browser session voids the old ids, so the name is made afresh.
+    hello('cccccc-3', { profile: '' });
+    name = 'Acme Two';
+    drop('bbbbbb-2');
+    hello('bbbbbb-2', { profile: '', sessionNonce: 'n2' });
+    assert(reg.aliasOf('bbbbbb-2') === 'edge-acme-two', `new session: ${reg.aliasOf('bbbbbb-2')}`);
   });
 
   await test('--browser / bridge use match by profile name (pure)', async () => {

@@ -5,8 +5,18 @@ All notable changes to ghax are tracked here.
 Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Fixed
 
-_No changes yet._
+- `ghax attach --extension --timeout <ms>` works. The flag was accepted and ignored: attach always gave up after 60 s, which is still the default.
+- The bridge survives a busy Mac better. The daemon cuts a silent connection after 60 s instead of 25 s, and time the daemon itself was paused does not count. A page command that times out while the browser is silent is treated like a dropped connection: reads run again, a click reports that its outcome is unknown.
+- A tab id keeps its browser prefix when the bridge reconnects. The prefix could change (`edge-3f2a1b:42` to `edge-work:42`) once the profile name was known, and `ghax close-tab` then refused the agent's own tab with "was not opened by this daemon". A second profile with the same name can no longer take over the prefix of a browser that is away.
+- The first command after a reconnect is no longer refused while the extension is still taking up its role, and a command whose connection ended while it waited is dropped, not run on the next one.
+- A page that does not answer no longer holds up every other command while the extension attaches to it.
+- `ghax close-tab` keeps other agents off the tab until it is gone, and says so when the page's "Leave site?" question keeps it open.
+- The bridge extension waits up to 20 s for the native host, up from 1.5 s. On a busy Mac it gave up too early and dropped the channel that keeps it running.
+- `new-tab` and `new-window` over the bridge wait up to 30 s, up from 10 s. The first page after a cold start needs a new browser process.
+
+Reload the bridge extension after updating (`ghax bridge reload`). On a Mac that is often overloaded, also start the browser with `--disable-renderer-backgrounding`, see [extension/README.md](extension/README.md).
 
 ## [0.24.2] - 2026-12-22
 ### Changed

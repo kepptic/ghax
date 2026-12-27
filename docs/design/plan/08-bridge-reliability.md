@@ -640,7 +640,7 @@ with no browser at all.
 - Bind; parked rival not evicted; resume within grace (safe command
   replayed exactly once, unsafe rejected with
   `BRIDGE_CMD_INTERRUPTED_UNSAFE`); grace expiry (typed error names the
-  instance); liveness timeout (silent socket terminated at 25s); legacy
+  instance); liveness timeout (silent socket terminated at 25s; 60s since v0.24.3); legacy
   hello still binds; rebind via `bridge use` clears refs (invariant 3);
   and the `CLOSING`-race regression from §1b.
 
