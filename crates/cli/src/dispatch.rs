@@ -107,6 +107,7 @@ pub fn run(verb: &str, rest: &[String]) -> i32 {
         }
         return EXIT_USAGE;
     }
+    let rest = &crate::flags::normalize(verb, rest)[..];
     let cfg = match resolve_for_verb(verb, rest) {
         Ok(cfg) => cfg,
         Err(err) => {

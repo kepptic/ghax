@@ -198,7 +198,7 @@ Full methodology, per-operation breakdowns, and reproduction steps: [docs/BENCHM
 | Mode | How | When |
 |------|-----|------|
 | **Scratch profile** | `ghax attach --launch` (add `--headless` for no window) | Default. Fresh instance, reproducible environments, CI-style runs. |
-| **Dedicated profile** | Launch with `--remote-debugging-port=9222` **and** `--user-data-dir=<persistent path>`, then `ghax attach` | A reusable automation profile that accumulates logins/state across sessions. |
+| **Dedicated profile** | Launch with `--remote-debugging-port=9222` **and** `--user-data-dir=<persistent path>`, then `ghax attach --port 9222` | A reusable automation profile that accumulates logins/state across sessions. |
 | **Real session (bridge)** | `ghax attach --extension` — the ghax bridge extension relays CDP from your real profile | Your actual logged-in browser: real auth, SSO cookies, open tabs. CDP can't reach the default profile since Edge 150 / Chrome 136 — the bridge is how. |
 
 ### Real session via the ghax bridge (experimental, v0.5+)
@@ -453,7 +453,7 @@ These agents read a project memory file ([`AGENTS.md`](./AGENTS.md), `.cursorrul
 
 When a task requires a browser, use the `ghax` CLI. Three patterns:
 
-1. Attach: `ghax attach` (scratch), `ghax attach --launch` (fresh instance), or `ghax attach --extension --control-active` (the user's real session via the bridge)
+1. Attach: `ghax attach --launch` (fresh instance), `ghax attach --port <n>` (a browser started for this task), or `ghax attach --extension --control-active` (the user's real session via the bridge)
 2. Snapshot-then-interact:
    `ghax snapshot -i --json` → `ghax click @e3` → `ghax fill @e5 "..."`
 3. One-round-trip batch:

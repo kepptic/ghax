@@ -2,8 +2,8 @@
 //! or made-up flag used to be dropped and the verb ran without it. `check`
 //! runs before a state file is resolved: a bad command line does nothing.
 //!
-//! Adding a flag to a verb means adding it here (kebab-case; the camelCase
-//! spelling is accepted too) and to `help.rs`. A test below fails when a flag
+//! Adding a flag to a verb means adding it here (kebab-case; `normalize`
+//! rewrites the camelCase spelling to it before any verb parses its flags) and to `help.rs`. A test below fails when a flag
 //! shown in the help text is missing here.
 
 /// Taken by every verb.
@@ -167,6 +167,33 @@ fn kebab(name: &str) -> String {
     out
 }
 
+/// `--dryRun` becomes `--dry-run`: the verbs read the kebab-case name, so the
+/// other spelling must not pass `check` and then be ignored. Values and
+/// everything after `--` stay as typed.
+pub fn normalize(verb: &str, rest: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(rest.len());
+    let mut it = rest.iter();
+    while let Some(tok) = it.next() {
+        if tok == "--" {
+            out.push(tok.clone());
+            out.extend(it.cloned());
+            break;
+        }
+        if let Some(long) = tok.strip_prefix("--") {
+            out.push(match long.split_once('=') {
+                Some((name, value)) => format!("--{}={value}", kebab(name)),
+                None => format!("--{}", kebab(long)),
+            });
+            continue;
+        }
+        out.push(tok.clone());
+        if verb == "snapshot" && SNAPSHOT_SHORT_VALUED.contains(&tok.as_str()) {
+            out.extend(it.next().cloned());
+        }
+    }
+    out
+}
+
 /// The message for the first flag `verb` doesn't take, if there is one.
 /// Reads tokens the way `args::parse` does: `--x` and `-x` are flags, nothing
 /// after a `--` terminator is.
@@ -216,6 +243,23 @@ mod tests {
         assert!(!bad("responsive", &["--fullPage"]));
         assert!(!bad("responsive", &["--full-page"]));
         assert!(!bad("no-such-verb", &["--x"]));
+    }
+
+    #[test]
+    fn camel_case_becomes_the_name_the_verbs_read() {
+        let v = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            normalize("ship", &v(&["--dryRun", "--message=aB", "cD"])),
+            v(&["--dry-run", "--message=aB", "cD"])
+        );
+        assert_eq!(
+            normalize("eval", &v(&["--maxBytes", "9", "--", "--aB"])),
+            v(&["--max-bytes", "9", "--", "--aB"])
+        );
+        assert_eq!(
+            normalize("snapshot", &v(&["-s", "--aB"])),
+            v(&["-s", "--aB"])
+        );
     }
 
     #[test]

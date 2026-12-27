@@ -427,11 +427,10 @@ unsafe fn libc_kill(_pid: i32, _sig: i32) -> i32 {
 pub fn require_daemon(cfg: &Config) -> Result<u16> {
     let state = read_state(cfg).ok_or_else(|| {
         // When state is missing but a ghax daemon is already alive on the
-        // scan-range ports, tell the operator — `ghax attach` will pair
-        // with it instead of launching a new one, which is almost
-        // certainly what they want.
+        // scan-range ports, tell the operator: it may be theirs, under
+        // another state file. `ghax attach` never pairs with it.
         let hint = probe_live_daemon_ports()
-            .map(|p| format!(" (a ghax daemon is live on :{p} — `ghax attach` will pair with it)"))
+            .map(|p| format!(" (a ghax daemon is live on :{p} under another state file; if it is yours, set its GHAX_STATE_FILE)"))
             .unwrap_or_default();
         anyhow!(
             "no daemon state at {} — run `ghax attach` first{hint}",

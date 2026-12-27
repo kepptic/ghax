@@ -148,6 +148,9 @@ fn only_a_named_or_remembered_browser_is_attached() {
     for args in [
         &["attach"][..],
         &["attach", "--browser", "edge"],
+        // --takeover shares a browser you named; it doesn't pick one.
+        &["attach", "--takeover"],
+        &["attach", "--data-dir", "/tmp/not-its-profile", "--takeover"],
         &["attach", "--data-dir", "/tmp/not-its-profile"],
     ] {
         let out = s.ghax(args);
@@ -159,6 +162,19 @@ fn only_a_named_or_remembered_browser_is_attached() {
             text(&out)
         );
     }
+
+    // Refused before the detach, --takeover or not: the daemon stays attached.
+    let me = std::process::id();
+    let state = format!(
+        r#"{{"pid":{me},"port":1,"browserKind":"chrome","browserUrl":"{url}","cwd":"/","startedAt":"x","version":"x"}}"#
+    );
+    std::fs::write(s.state(), &state).unwrap();
+    let args = ["restart", "--browser", "edge", "--takeover"];
+    let out = s.ghax(&args);
+    assert_nothing_ran(&s, &args, &out);
+    assert!(text(&out).contains("Say which edge"), "{}", text(&out));
+    assert_eq!(std::fs::read_to_string(s.state()).unwrap(), state);
+    std::fs::remove_file(s.state()).unwrap();
 
     // Named: it goes on to start the daemon (the stub).
     let out = s.ghax(&["attach", "--port", &port.to_string()]);

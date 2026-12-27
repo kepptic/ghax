@@ -1622,8 +1622,6 @@ pub fn cmd_attach(parsed: &Parsed, cfg: &Config) -> Result<i32> {
             endpoint = mine;
         } else if let Some(i) = found.iter().position(named_profile) {
             endpoint = Some(found.swap_remove(i));
-        } else if takeover && found.len() == 1 {
-            endpoint = found.pop();
         } else if !found.is_empty() {
             if io::stdin().is_terminal() && data_dir_opt.is_none() {
                 endpoint = pick_endpoint(found);
@@ -2532,7 +2530,6 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
         if let Some(w) = wanted
             && w != "edge-beta"
             && w != st.browser_kind
-            && !has("takeover")
         {
             eprintln!(
                 "this daemon drives {}, not {w}. Say which {w}: add --port <n>, or --launch for a new one",
