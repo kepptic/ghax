@@ -51,8 +51,6 @@ try {
     if (m === 'Runtime.evaluate') {
       const e = String(p.expression);
       if (e.includes('innerWidth')) return { result: { value: { w: 1000, h: 800, sx: 0, sy: 0 } } };
-      const m2 = /elementFromPoint\((\d+), ?(\d+)\)|hit\((\d+),(\d+)\)/.exec(e);
-      void m2;
       return { result: { value: { tag: 'div', id: 'x', text: 't', rect: [0, 0, 1, 1] } } };
     }
     return {};

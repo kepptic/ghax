@@ -1308,9 +1308,9 @@ fn bootstrap_daemon_runtime(dir: &std::path::Path) -> Result<()> {
 // Daemon runtime dep versions. Keep in sync with package.json — the build
 // wedges these into the auto-bootstrap fallback when no sibling
 // package.json is present in the install dir.
-const PLAYWRIGHT_VERSION: &str = "1.64.1";
-const SOURCE_MAP_VERSION: &str = "^0.8.0";
-const WS_VERSION: &str = "^8.22.0";
+const PLAYWRIGHT_VERSION: &str = "1.66.1";
+const SOURCE_MAP_VERSION: &str = "0.8.0";
+const WS_VERSION: &str = "8.23.4";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Choosing a browser that is already running
