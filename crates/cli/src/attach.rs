@@ -2566,8 +2566,10 @@ pub fn cmd_restart(parsed: &Parsed, cfg: &Config) -> Result<i32> {
             .as_ref()
             .and_then(|st| crate::browser_owner::cdp_port_of(&st.browser_url))
             .filter(|port| {
+                // With --ephemeral, --port is where a new one would listen.
                 was_ephemeral
-                    || p.flags.get("port").and_then(|v| v.as_str()) == Some(&port.to_string())
+                    || (!has("ephemeral")
+                        && p.flags.get("port").and_then(|v| v.as_str()) == Some(&port.to_string()))
             })
         && crate::browser_owner::other_owner(cfg, port).is_some()
     {
