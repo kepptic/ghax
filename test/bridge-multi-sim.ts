@@ -33,7 +33,7 @@ import { readBridgeInventory } from '../src/browser-profiles';
 import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
 import { ChunkAssembler, FrameDecoder, encodeFrame, listLiveDaemons, nativeProof } from '../src/native-messaging';
 import { registerDaemon } from '../src/config';
-import { waitForTargetPage } from '../src/target-match';
+import { pickActivePage, waitForTargetPage } from '../src/target-match';
 import { CircularBuffer, type ConsoleEntry, type NetworkEntry } from '../src/buffers';
 import {
   activePeerState, pickMainFrameContext, wireBridgePageEvents, type BridgePageSink,
@@ -1369,6 +1369,20 @@ async function main(): Promise<void> {
       await waitForTargetPage({ pages: () => ['rival'], targetIdOf: async (p) => p, nextPage: (ms) => sleep(ms) }, 'never', 120, 20);
     } catch (e) { err = String((e as Error).message); }
     assert(/did not appear within 120 ms/.test(err) && Date.now() - t0 < 1000, `timeout: ${err}`);
+  });
+
+  await test('CDP: a driven tab that is gone is never replaced by another tab', async () => {
+    const idOf = async (p: string) => (p === 'stuck' ? null : p);
+    const kind = async (pages: string[], active: string | null) => {
+      const pick = await pickActivePage(pages, active, idOf);
+      return pick.kind === 'page' ? pick.page : pick.kind;
+    };
+    assert(await kind(['users', 'mine'], 'mine') === 'mine', 'finds the driven tab');
+    assert(await kind(['users', 'other'], 'mine') === 'gone', 'closed from outside: no substitute');
+    assert(await kind(['stuck', 'users'], 'mine') === 'unknown', 'a page without an id may be the driven one');
+    assert(await kind(['stuck', 'mine'], 'mine') === 'mine', 'a stuck page does not hide the driven tab');
+    assert(await kind(['users', 'other'], null) === 'users', 'nothing driven yet: the first tab');
+    assert(await kind(['stuck', 'users'], null) === 'unknown', 'first tab without an id: do not drive it blind');
   });
 
   await test('PeerRegistry.decide refuses two candidates (pure)', async () => {
