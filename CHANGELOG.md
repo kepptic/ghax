@@ -6,6 +6,9 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+_No changes yet._
+
+## [0.24.6] - 2026-12-28
 ### Security
 
 - An upgraded install now gets the `ws` fix below. `ghax attach` updates Playwright, `source-map` and `ws` when the installed copy is older than this version needs. Before, only a new Playwright version did that. If the update fails, attach warns and goes on with what is installed.
@@ -2117,7 +2120,8 @@ triples (macOS x64/ARM, Linux x64/ARM, Windows x64).
 - `--json` flag on every command for machine-readable output.
 - `bun build --compile` single-binary CLI + Node ESM daemon bundle.
 
-[Unreleased]: https://github.com/kepptic/ghax/compare/v0.24.5...HEAD
+[Unreleased]: https://github.com/kepptic/ghax/compare/v0.24.6...HEAD
+[0.24.6]: https://github.com/kepptic/ghax/compare/v0.24.5...v0.24.6
 [0.24.5]: https://github.com/kepptic/ghax/compare/v0.24.4...v0.24.5
 [0.24.4]: https://github.com/kepptic/ghax/compare/v0.24.3...v0.24.4
 [0.24.3]: https://github.com/kepptic/ghax/compare/v0.24.2...v0.24.3
