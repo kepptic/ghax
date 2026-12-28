@@ -1216,6 +1216,9 @@ fn run_spawn_retry_loop(
     bundle: &std::path::Path,
     mut build_cmd: impl FnMut(std::fs::File) -> std::process::Command,
 ) -> Result<DaemonState> {
+    if let Some(dir) = bundle.parent() {
+        bootstrap_daemon_runtime(dir, false, RUNTIME_WAIT, install_runtime)?;
+    }
     let mut last_err: Option<anyhow::Error> = None;
     for attempt in 0..2 {
         let (stderr_path, stderr_file) = open_stderr_capture(cfg)?;
@@ -1240,11 +1243,7 @@ fn run_spawn_retry_loop(
                     let Some(parent) = bundle.parent() else {
                         return Err(e);
                     };
-                    eprintln!(
-                        "ghax: daemon needs runtime deps — bootstrapping in {} (one-time, ~10s)...",
-                        parent.display()
-                    );
-                    bootstrap_daemon_runtime(parent)
+                    bootstrap_daemon_runtime(parent, true, RUNTIME_WAIT, install_runtime)
                         .map_err(|be| anyhow::anyhow!("{e}\n\nAuto-bootstrap also failed: {be}"))?;
                     last_err = Some(e);
                     continue;
@@ -1256,43 +1255,171 @@ fn run_spawn_retry_loop(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("daemon failed after retry")))
 }
 
-/// Drop a minimal package.json + run `npm install` in `dir`. Pulls in every
-/// runtime dep marked external by the daemon's esbuild step (playwright +
-/// source-map + ws, the last one only exercised by `--extension` bridge
-/// mode). Used by the auto-bootstrap path.
-///
-/// Versions are read from a sibling `package.json` if one exists (release
-/// archives ship one); otherwise we fall back to compile-time constants
-/// matching the build's `package.json`. The unit test
-/// `bootstrap_versions_match_package_json` fails when they drift.
-fn bootstrap_daemon_runtime(dir: &std::path::Path) -> Result<()> {
-    if !dir.join("package.json").exists() {
-        let pkg = format!(
-            r#"{{
-  "name": "ghax-daemon-runtime",
-  "private": true,
-  "type": "module",
-  "description": "Sibling deps for ghax-daemon.mjs (auto-bootstrapped by ghax attach)",
-  "dependencies": {{
-    "playwright": "{PLAYWRIGHT_VERSION}",
-    "source-map": "{SOURCE_MAP_VERSION}",
-    "ws": "{WS_VERSION}"
-  }}
-}}
-"#
-        );
-        std::fs::write(dir.join("package.json"), pkg).map_err(|e| {
-            anyhow::anyhow!("Failed to write package.json in {}: {e}", dir.display())
+const RUNTIME_WAIT: Duration = Duration::from_secs(180);
+const RUNTIME_DEPS: [(&str, &str); 3] = [
+    ("playwright", PLAYWRIGHT_VERSION),
+    ("source-map", SOURCE_MAP_VERSION),
+    ("ws", WS_VERSION),
+];
+
+fn runtime_version(version: &str) -> Option<[u64; 3]> {
+    let mut parts = version.split('.');
+    let numbers = [
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ];
+    parts.next().is_none().then_some(numbers)
+}
+
+fn lock_runtime(dir: &Path, timeout: Duration) -> Result<std::fs::File> {
+    let path = dir.join(".ghax-runtime.lock");
+    let file = std::fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)?;
+    let start = Instant::now();
+    let mut waiting = false;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let remaining = timeout.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    anyhow::bail!(
+                        "Timed out waiting for {}. Retry ghax attach.",
+                        path.display()
+                    );
+                }
+                if !waiting {
+                    eprintln!(
+                        "ghax: waiting for another attach to update {}",
+                        dir.display()
+                    );
+                    waiting = true;
+                }
+                std::thread::sleep(Duration::from_millis(100).min(remaining));
+            }
+        }
+    }
+}
+
+fn bootstrap_daemon_runtime(
+    dir: &Path,
+    missing_import: bool,
+    timeout: Duration,
+    install: impl FnOnce(&Path, bool) -> Result<()>,
+) -> Result<()> {
+    // Only Node's missing-import retry requires a successful install.
+    match refresh_runtime(dir, missing_import, timeout, install) {
+        Err(e) if !missing_import => {
+            eprintln!(
+                "ghax: warning: could not refresh runtime in {} ({e}). Using installed versions.",
+                dir.display()
+            );
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+fn refresh_runtime(
+    dir: &Path,
+    missing_import: bool,
+    timeout: Duration,
+    install: impl FnOnce(&Path, bool) -> Result<()>,
+) -> Result<()> {
+    let path = dir.join("package.json");
+    // Only create a new runtime after Node confirms a missing import.
+    // A checkout can resolve dependencies from an ancestor directory.
+    let plan = || -> Result<_> {
+        let (previous, mut pkg) = match std::fs::read_to_string(&path) {
+            Ok(raw) => {
+                let pkg: serde_json::Value = serde_json::from_str(&raw)?;
+                if pkg["name"] != "ghax-daemon-runtime" {
+                    return Ok(None);
+                }
+                (Some(raw), pkg)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if !missing_import {
+                    return Ok(None);
+                }
+                (
+                    None,
+                    serde_json::json!({"name":"ghax-daemon-runtime", "private":true, "type":"module"}),
+                )
+            }
+            Err(e) => return Err(e.into()),
+        };
+        // npm reconciles the whole manifest, even when only one module needs repair.
+        let mut needed = missing_import;
+        let mut changed = false;
+        if !pkg["dependencies"].is_object() {
+            pkg["dependencies"] = serde_json::json!({});
+        }
+        for (name, pin) in RUNTIME_DEPS {
+            let module = dir.join("node_modules").join(name).join("package.json");
+            let installed: serde_json::Value = std::fs::read(module)
+                .ok()
+                .and_then(|raw| serde_json::from_slice(&raw).ok())
+                .unwrap_or_default();
+            let version = installed["version"].as_str().unwrap_or_default();
+            needed |= runtime_version(version) < runtime_version(pin);
+            let declared = pkg["dependencies"][name].as_str().unwrap_or_default();
+            let target = [pin, version, declared]
+                .into_iter()
+                .max_by_key(|v| runtime_version(v))
+                .unwrap();
+            if target != declared {
+                pkg["dependencies"][name] = target.into();
+                changed = true;
+            }
+        }
+        Ok(needed.then_some((previous, pkg, changed)))
+    };
+    if plan()?.is_none() {
+        return Ok(());
+    }
+    let _lock = lock_runtime(dir, timeout)?;
+    let Some((previous, pkg, changed)) = plan()? else {
+        return Ok(());
+    };
+    eprintln!("ghax: updating runtime dependencies in {}", dir.display());
+    if !changed {
+        return install(dir, missing_import);
+    }
+    let result = std::fs::write(&path, serde_json::to_vec_pretty(&pkg)?)
+        .map_err(anyhow::Error::from)
+        .and_then(|_| install(dir, missing_import));
+    if let Err(e) = &result {
+        // A manifest left by a failed first install would mark a checkout as managed.
+        match previous {
+            Some(raw) => std::fs::write(&path, raw),
+            None => std::fs::remove_file(&path),
+        }
+        .map_err(|restore| {
+            anyhow::anyhow!("{e}. Failed to restore {}: {restore}", path.display())
         })?;
     }
-    let status = std::process::Command::new("npm")
-        .args([
-            "install",
-            "--silent",
-            "--no-audit",
-            "--no-fund",
-            "--omit=dev",
-        ])
+    result
+}
+
+fn install_runtime(dir: &Path, missing_import: bool) -> Result<()> {
+    let mut npm = std::process::Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" });
+    npm.args([
+        "install",
+        "--silent",
+        "--no-audit",
+        "--no-fund",
+        "--omit=dev",
+    ]);
+    if !missing_import {
+        npm.args(["--fetch-timeout=15000", "--fetch-retries=1"]);
+    }
+    let status = npm
         .current_dir(dir)
         .status()
         .map_err(|e| anyhow::anyhow!("Failed to run npm install in {}: {e}", dir.display()))?;
@@ -1305,12 +1432,10 @@ fn bootstrap_daemon_runtime(dir: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-// Daemon runtime dep versions. Keep in sync with package.json — the build
-// wedges these into the auto-bootstrap fallback when no sibling
-// package.json is present in the install dir.
-const PLAYWRIGHT_VERSION: &str = "1.64.1";
-const SOURCE_MAP_VERSION: &str = "^0.8.0";
-const WS_VERSION: &str = "^8.22.0";
+// Kept in sync with package.json by bootstrap_versions_match_package_json.
+const PLAYWRIGHT_VERSION: &str = "1.66.1";
+const SOURCE_MAP_VERSION: &str = "0.8.0";
+const WS_VERSION: &str = "8.23.4";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Choosing a browser that is already running
@@ -2769,6 +2894,154 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         stop_child(&mut child);
         assert!(matches!(child.try_wait(), Ok(Some(_))));
+    }
+
+    const TEST_WAIT: Duration = Duration::from_millis(200);
+
+    fn test_runtime(ws: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("ghax-runtime-test-{}", getrandom::u64().unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("package.json");
+        let mut pkg = serde_json::json!({"name":"ghax-daemon-runtime"});
+        for (name, version) in RUNTIME_DEPS {
+            pkg["dependencies"][name] = version.into();
+            let module = dir.join("node_modules").join(name);
+            std::fs::create_dir_all(&module).unwrap();
+            let version = if name == "ws" { ws } else { version };
+            std::fs::write(
+                module.join("package.json"),
+                format!(r#"{{"version":"{version}"}}"#),
+            )
+            .unwrap();
+        }
+        std::fs::write(path, pkg.to_string()).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_runtime_skips_install() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = test_runtime("8.0.0");
+        let permissions = std::fs::metadata(&dir).unwrap().permissions();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // Hold the lock if privileged access bypasses the mode bits.
+        let _lock = lock_runtime(&dir, TEST_WAIT).ok();
+        bootstrap_daemon_runtime(&dir, false, TEST_WAIT, |_, _| panic!("unexpected install"))
+            .unwrap();
+        std::fs::set_permissions(&dir, permissions).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn held_lock_skips_refresh_after_timeout() {
+        let dir = test_runtime("8.0.0");
+        let lock = lock_runtime(&dir, TEST_WAIT).unwrap();
+        let start = Instant::now();
+        bootstrap_daemon_runtime(&dir, false, TEST_WAIT, |_, _| panic!("unexpected install"))
+            .unwrap();
+        assert!(start.elapsed() >= TEST_WAIT);
+        drop(lock);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unlocked_file_allows_refresh_without_downgrading_ws() {
+        let dir = test_runtime("8.100.0");
+        bootstrap_daemon_runtime(&dir, false, TEST_WAIT, |_, _| panic!("unexpected install"))
+            .unwrap();
+        std::fs::write(dir.join(".ghax-runtime.lock"), b"").unwrap();
+        std::fs::remove_dir_all(dir.join("node_modules/source-map")).unwrap();
+        let mut attempted = false;
+        bootstrap_daemon_runtime(&dir, false, TEST_WAIT, |_, retry| {
+            assert!(!retry);
+            let pkg: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(dir.join("package.json"))?)?;
+            assert_eq!(pkg["dependencies"]["ws"], "8.100.0");
+            attempted = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(attempted);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_import_reinstalls_matching_modules_with_newer_manifest() {
+        let dir = test_runtime(WS_VERSION);
+        let path = dir.join("package.json");
+        let original = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace(WS_VERSION, "9.0.0");
+        std::fs::write(&path, &original).unwrap();
+        let error = bootstrap_daemon_runtime(&dir, true, TEST_WAIT, |_, retry| {
+            assert!(retry);
+            assert_eq!(std::fs::read_to_string(&path)?, original);
+            anyhow::bail!("attempted repair")
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "attempted repair");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unmanaged_manifest_skips_install() {
+        let dir = test_runtime("invalid");
+        std::fs::write(dir.join("package.json"), r#"{"name":"ghax"}"#).unwrap();
+        for retry in [false, true] {
+            bootstrap_daemon_runtime(&dir, retry, TEST_WAIT, |_, _| panic!("unexpected install"))
+                .unwrap();
+        }
+        assert!(!dir.join(".ghax-runtime.lock").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_runtime_module_propagates_install_failure() {
+        let dir = test_runtime("8.0.0");
+        std::fs::remove_dir_all(dir.join("node_modules/ws")).unwrap();
+        let error =
+            bootstrap_daemon_runtime(&dir, true, TEST_WAIT, |_, _| anyhow::bail!("offline"))
+                .unwrap_err();
+        assert_eq!(error.to_string(), "offline");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_first_install_leaves_no_manifest() {
+        let dir = test_runtime(WS_VERSION);
+        let path = dir.join("package.json");
+        std::fs::remove_file(&path).unwrap();
+        bootstrap_daemon_runtime(&dir, true, TEST_WAIT, |_, _| {
+            assert!(path.exists());
+            anyhow::bail!("offline")
+        })
+        .unwrap_err();
+        assert!(!path.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_runtime_refresh_restores_manifest() {
+        let dir = test_runtime("invalid");
+        let path = dir.join("package.json");
+        let original = r#"{"name":"ghax-daemon-runtime","dependencies":{"ws":"8.0.0"}}"#;
+        std::fs::write(&path, original).unwrap();
+        let mut attempted = false;
+        bootstrap_daemon_runtime(&dir, false, TEST_WAIT, |_, _| {
+            attempted = true;
+            let pkg: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+            for (name, version) in RUNTIME_DEPS {
+                assert_eq!(pkg["dependencies"][name], version);
+            }
+            anyhow::bail!("offline")
+        })
+        .unwrap();
+        assert!(attempted);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+        drop(lock_runtime(&dir, TEST_WAIT).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

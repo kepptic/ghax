@@ -2796,17 +2796,15 @@ async function main(): Promise<void> {
   }
 
   await test('screenshot clip: a rectangular region reports scaleY when the rounded ratios differ', async () => {
-    const { send, clips } = clipSender({ width: 1280, height: 720, dpr: 2, pageX: 0, pageY: 0 }, true, Math.floor);
+    const { send } = clipSender({ width: 1280, height: 720, dpr: 2, pageX: 0, pageY: 0 }, true, Math.floor);
     const shot = await captureClip(send, { x0: 0, y0: 0, x1: 7, y1: 10 }, 0.5);
-    void clips;
     assert(shot.image.width === 4 && shot.image.height === 5, `image: ${JSON.stringify(shot.image)}`);
     assert(shot.scale === 4 / 7 && shot.scaleY === 5 / 10, `scales: ${shot.scale} ${shot.scaleY}`);
   });
 
   await test('screenshot clip: a recapture that still misses is an error, not a wrong scale', async () => {
-    const send: CdpSend = async (method, params) => {
+    const send: CdpSend = async (method) => {
       if (method === 'Runtime.evaluate') return { result: { value: { width: 1280, height: 720, dpr: 1, pageX: 0, pageY: 0 } } };
-      void params;
       return { data: fakePng(50, 50) }; // never the 200x100 asked for
     };
     let caught: any;

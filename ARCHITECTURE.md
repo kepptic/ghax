@@ -322,7 +322,7 @@ on those two instead of failing.
 Shadow DOM: the cursor-interactive pass walks open shadow roots and
 emits Playwright chain selectors (`host >> inner`). This is the only
 form of selector Playwright accepts for descending into shadow trees
-(checked against the pinned 1.64.1).
+(checked against the pinned 1.66.1).
 
 ## Extension internals
 

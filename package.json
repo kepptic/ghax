@@ -24,6 +24,7 @@
     "test:find-el": "tsx test/find-el-unit.ts",
     "test:browser-profiles": "tsx test/browser-profiles-unit.ts",
     "test:release": "bash test/release-bump.sh",
+    "test:bootstrap-runtime": "bash test/bootstrap-runtime.sh",
     "test:native-messaging": "tsx test/native-messaging-unit.ts",
     "test:popup-view": "tsx test/popup-view-unit.ts",
     "test:bridge-role": "tsx test/bridge-role-unit.ts",
@@ -44,9 +45,9 @@
     "release": "bash scripts/release.sh"
   },
   "dependencies": {
-    "playwright": "1.64.1",
-    "source-map": "^0.8.0",
-    "ws": "^8.22.0"
+    "playwright": "1.66.1",
+    "source-map": "0.8.0",
+    "ws": "8.23.4"
   },
   "engines": {
     "node": ">=24"
@@ -78,12 +79,12 @@
     "url": "https://github.com/kepptic/ghax.git"
   },
   "devDependencies": {
-    "@types/node": "^24",
-    "@types/ws": "^8.18.2",
-    "esbuild": "^0.28.2",
-    "oxlint": "1.87.0",
-    "oxlint-tsgolint": "7.0.2003",
-    "tsx": "^4.23",
-    "typescript": "^7.0.2"
+    "@types/node": "24.19.5",
+    "@types/ws": "8.18.2",
+    "esbuild": "0.28.2",
+    "oxlint": "1.99.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2"
   }
 }
