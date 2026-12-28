@@ -8,6 +8,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- An upgraded install now gets the `ws` fix below. `ghax attach` updates Playwright, `source-map` and `ws` when the installed copy is older than this version needs. Before, only a new Playwright version did that. If the update fails, attach warns and goes on with what is installed.
 - `ws` 8.23.4, which fixes four denial-of-service flaws (GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr, GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525). With `ghax attach --extension`, a program already running on your machine could make the daemon run out of memory through the bridge port, without pairing. The port listens on 127.0.0.1 only.
 
 ### Changed

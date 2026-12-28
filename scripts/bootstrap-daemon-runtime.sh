@@ -4,10 +4,10 @@
 # bare imports for `playwright`, `source-map`, and `ws`) can resolve them at
 # runtime.
 #
-# Single source of truth for the bootstrap step. Called by:
+# Called by:
 #   - scripts/install-link.sh    (in-repo dev install)
 #   - scripts/install-release.sh (post-download install of a release archive)
-#   - crates/cli/src/attach.rs   (auto-bootstrap on first attach if missing)
+# The Rust CLI checks the same pins before spawning the daemon.
 #
 # Usage:
 #   scripts/bootstrap-daemon-runtime.sh <target-dir> [<playwright-version>] [<source-map-version>] [<ws-version>]
@@ -39,21 +39,15 @@ PW_VERSION="${PW_VERSION:-1.66.1}"
 SM_VERSION="${SM_VERSION:-0.8.0}"
 WS_VERSION="${WS_VERSION:-8.23.4}"
 
-# Decide whether install is needed: directory missing, playwright version
-# mismatch, OR a required sibling (ws — added with the extension bridge, easy
-# to miss on an older install) is absent. The `ws` presence check is what
-# repairs installs bootstrapped before the bridge landed.
-NEED_INSTALL=1
-if [ -f "$TARGET/node_modules/playwright/package.json" ] \
-   && [ -f "$TARGET/node_modules/ws/package.json" ]; then
-  CURRENT="$(node -e 'console.log(require(process.argv[1]).version)' \
-              "$TARGET/node_modules/playwright/package.json" 2>/dev/null || echo "")"
-  # Wanted is the version constraint stripped of prefix chars (^/~/=).
-  WANTED="${PW_VERSION#[\^~=]}"
-  [ "$CURRENT" = "$WANTED" ] && NEED_INSTALL=0
-fi
-
-if [ "$NEED_INSTALL" = "0" ]; then
+# Check the actual siblings. An earlier install may have updated only the manifest.
+if node -e '
+  const { resolve } = require("node:path");
+  const [dir, ...wanted] = process.argv.slice(1);
+  for (const [i, name] of ["playwright", "source-map", "ws"].entries()) {
+    const pkg = require(resolve(dir, "node_modules", name, "package.json"));
+    if (pkg.version !== wanted[i].replace(/^[\^~=]/, "")) process.exit(1);
+  }
+' "$TARGET" "$PW_VERSION" "$SM_VERSION" "$WS_VERSION" 2>/dev/null; then
   exit 0
 fi
 

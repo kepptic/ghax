@@ -27,6 +27,8 @@ jobs:
         run: npm run lint
       - name: Active tab unit test
         run: npm run test:active-page
+      - name: Daemon runtime bootstrap test
+        run: npm run test:bootstrap-runtime
       # The build writes extension/build-info.js, which background.js imports.
       - name: Bridge extension unit tests
         run: npm run build && npm run test:bridge-role && npm run test:bridge-stall && npm run test:silent-target
