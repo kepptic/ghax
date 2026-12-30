@@ -8,6 +8,7 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **rustls 0.23.49.** It still runs on the `ring` provider, which rustls now marks as deprecated because it has no post-quantum key exchange.
 - **Rust 1.101.0** builds the CLI, pinned in `rust-toolchain.toml` (was 1.99.1). Building from source needs it; rustup installs it on the first build.
 
 ## [0.24.6] - 2026-12-28
