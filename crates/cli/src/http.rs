@@ -14,14 +14,15 @@
 
 use std::sync::Arc;
 
-// shortcut: ring has no post-quantum key exchange, which is why rustls 0.23.48
-// deprecated it. Replace it once aws-lc-rs builds on every release target.
-#[expect(deprecated, reason = "aws-lc-rs needs a C toolchain, see deny.toml")]
 fn tls_config() -> rustls::ClientConfig {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    // shortcut: ring has no post-quantum key exchange, which is why rustls 0.23.48
+    // deprecated it. Replace it once aws-lc-rs builds on every release target.
+    #[expect(deprecated, reason = "aws-lc-rs needs a C toolchain, see deny.toml")]
+    let provider = rustls::crypto::ring::default_provider();
+    rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .expect("ring supports the default TLS versions")
         .with_root_certificates(roots)
